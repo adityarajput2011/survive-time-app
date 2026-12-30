@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "134236188755",
+    "project_id": "survive-time-app",
+    "storage_bucket": "survive-time-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:134236188755:android:c8db5f267e2a2adc3316a6",
+        "android_client_info": {
+          "package_name": "com.aistudio.survivetime.kxpvzm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDw3wMW8UaNoyGC5eCt5FCNv-fQbyh5otQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
