@@ -1,0 +1,255 @@
+package com.example.data.remote
+
+import com.example.data.model.AuthPhoneSignInRequest
+import com.example.data.model.AuthRecoverRequest
+import com.example.data.model.AuthRefreshRequest
+import com.example.data.model.AuthSessionResponse
+import com.example.data.model.AuthSignInRequest
+import com.example.data.model.AuthSignUpRequest
+import com.example.data.model.AuthUpdateUserRequest
+import com.example.data.model.BannedPhone
+import com.example.data.model.BannedPhoneInsertRequest
+import com.example.data.model.LeaderboardEntry
+import com.example.data.model.LookupAuthEmailByPhoneRequest
+import com.example.data.model.Notice
+import com.example.data.model.Profile
+import com.example.data.model.ProfileInsertRequest
+import com.example.data.model.ProfileUpdateRequest
+import com.example.data.model.StorageSignRequest
+import com.example.data.model.StorageSignResponse
+import com.example.data.model.SupabaseAuthUser
+import com.example.data.model.Tournament
+import com.example.data.model.TournamentEntry
+import com.example.data.model.TournamentEntryInsertRequest
+import com.example.data.model.TournamentInsertRequest
+import com.example.data.model.TournamentUpdateRequest
+import com.example.data.model.WalletRequest
+import com.example.data.model.WalletRequestInsert
+import com.example.data.model.WalletRequestStatusUpdate
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.Body
+import retrofit2.http.DELETE
+import retrofit2.http.GET
+import retrofit2.http.HEAD
+import retrofit2.http.Header
+import retrofit2.http.Headers
+import retrofit2.http.PATCH
+import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+interface SupabaseAuthApi {
+  @POST("auth/v1/signup")
+  suspend fun signUp(@Body body: AuthSignUpRequest): Response<AuthSessionResponse>
+
+  @POST("auth/v1/token?grant_type=password")
+  suspend fun signInWithPassword(@Body body: AuthSignInRequest): Response<AuthSessionResponse>
+
+  @POST("auth/v1/token?grant_type=password")
+  suspend fun signInWithPhone(@Body body: AuthPhoneSignInRequest): Response<AuthSessionResponse>
+
+  @POST("auth/v1/recover")
+  suspend fun recoverPassword(
+    @Body body: AuthRecoverRequest,
+    @Query("redirect_to") redirectTo: String? = null,
+  ): Response<Void>
+
+  @PUT("auth/v1/user")
+  suspend fun updateUser(
+    @Body body: AuthUpdateUserRequest,
+    @Header("Authorization") authorization: String,
+  ): Response<SupabaseAuthUser>
+
+  @POST("auth/v1/token?grant_type=refresh_token")
+  suspend fun refreshSession(@Body body: AuthRefreshRequest): Response<AuthSessionResponse>
+
+  @GET("auth/v1/user")
+  suspend fun getCurrentUser(): Response<SupabaseAuthUser>
+
+  @POST("auth/v1/logout")
+  suspend fun signOut(): Response<Void>
+}
+
+interface SupabaseRestApi {
+  @GET("rest/v1/profiles")
+  suspend fun getProfile(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Header("Authorization") authorization: String? = null,
+  ): Response<List<Profile>>
+
+  @POST("rest/v1/rpc/lookup_auth_email_by_phone")
+  suspend fun lookupAuthEmailByPhone(
+    @Body body: LookupAuthEmailByPhoneRequest,
+  ): Response<ResponseBody>
+
+  @Headers("Prefer: resolution=merge-duplicates,return=representation")
+  @POST("rest/v1/profiles")
+  suspend fun upsertProfile(
+    @Query("on_conflict") onConflict: String = "id",
+    @Body body: ProfileInsertRequest,
+    @Header("Authorization") authorization: String? = null,
+  ): Response<List<Profile>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/profiles")
+  suspend fun updateProfile(
+    @Query("id") idFilter: String,
+    @Body body: ProfileUpdateRequest,
+    @Header("Authorization") authorization: String? = null,
+  ): Response<List<Profile>>
+
+  /**
+   * Exact registered player count using Supabase PostgREST Count.EXACT head request.
+   */
+  @Headers("Prefer: count=exact")
+  @HEAD("rest/v1/profiles")
+  suspend fun getProfilesExactCountHead(
+    @Query("select") select: String = "id",
+  ): Response<Void>
+
+  @Headers("Prefer: count=exact")
+  @GET("rest/v1/tournaments")
+  suspend fun getTournaments(
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "starts_at.asc.nullslast,created_at.desc",
+    @Query("mode") modeFilter: String? = null,
+    @Query("or") orFilter: String? = null,
+    @Query("offset") offset: Int = 0,
+    @Query("limit") limit: Int = 25,
+  ): Response<List<Tournament>>
+
+  @GET("rest/v1/tournament_entries")
+  suspend fun getUserEntries(
+    @Query("user_id") userIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+  ): Response<List<TournamentEntry>>
+
+  @GET("rest/v1/tournament_entries")
+  suspend fun getTournamentEntries(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "slot_number.asc.nullslast,created_at.asc",
+  ): Response<List<TournamentEntry>>
+
+  @Headers("Prefer: count=exact")
+  @HEAD("rest/v1/tournament_entries")
+  suspend fun getTournamentEntriesCountHead(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("select") select: String = "id",
+  ): Response<Void>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/tournament_entries")
+  suspend fun createTournamentEntry(
+    @Body body: TournamentEntryInsertRequest,
+  ): Response<List<TournamentEntry>>
+
+  /**
+   * Strictly reads from `leaderboard_top50` only.
+   */
+  @GET("rest/v1/leaderboard_top50")
+  suspend fun getLeaderboardTop50(
+    @Query("period") periodFilter: String? = null,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "rank.asc",
+    @Query("limit") limit: Int = 50,
+  ): Response<List<LeaderboardEntry>>
+
+  @GET("rest/v1/wallet_requests")
+  suspend fun getWalletRequests(
+    @Query("user_id") userIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/wallet_requests")
+  suspend fun createWalletRequest(
+    @Body body: WalletRequestInsert,
+  ): Response<List<WalletRequest>>
+
+  @GET("rest/v1/wallet_requests")
+  suspend fun getAllWalletRequests(
+    @Query("type") typeFilter: String? = null,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 150,
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/wallet_requests")
+  suspend fun updateWalletRequestStatus(
+    @Query("id") idFilter: String,
+    @Body body: WalletRequestStatusUpdate,
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/tournaments")
+  suspend fun createTournament(
+    @Body body: TournamentInsertRequest,
+  ): Response<List<Tournament>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/tournaments")
+  suspend fun updateTournament(
+    @Query("id") idFilter: String,
+    @Body body: TournamentUpdateRequest,
+  ): Response<List<Tournament>>
+
+  @DELETE("rest/v1/tournaments")
+  suspend fun deleteTournament(
+    @Query("id") idFilter: String,
+  ): Response<Void>
+
+  @GET("rest/v1/profiles")
+  suspend fun getAllProfiles(
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 100,
+  ): Response<List<Profile>>
+
+  @GET("rest/v1/banned_phones")
+  suspend fun getBannedPhones(
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+  ): Response<List<BannedPhone>>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/banned_phones")
+  suspend fun addBannedPhone(
+    @Body body: BannedPhoneInsertRequest,
+  ): Response<List<BannedPhone>>
+
+  @DELETE("rest/v1/banned_phones")
+  suspend fun deleteBannedPhone(
+    @Query("id") idFilter: String,
+  ): Response<Void>
+
+  @GET("rest/v1/notices")
+  suspend fun getNotices(
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 20,
+  ): Response<List<Notice>>
+}
+
+interface SupabaseStorageApi {
+  @POST("storage/v1/object/avatars/{path}")
+  suspend fun uploadAvatar(
+    @Path(value = "path", encoded = true) path: String,
+    @Header("Content-Type") contentType: String,
+    @Header("x-upsert") upsert: String = "true",
+    @Body body: RequestBody,
+  ): Response<ResponseBody>
+
+  @POST("storage/v1/object/sign/avatars/{path}")
+  suspend fun createSignedAvatarUrl(
+    @Path(value = "path", encoded = true) path: String,
+    @Body body: StorageSignRequest = StorageSignRequest(),
+  ): Response<StorageSignResponse>
+}

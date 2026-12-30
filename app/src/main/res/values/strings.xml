@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Survive Time</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_tournaments">Tournaments</string>
+    <string name="nav_my_matches">My Matches</string>
+    <string name="nav_leaderboard">Leaderboard</string>
+    <string name="wallet_verification_banner">Deposits &amp; withdrawals are manually verified.</string>
+    <string name="action_sign_in">LOGIN</string>
+    <string name="action_sign_up">SIGN UP</string>
+    <string name="action_sign_out">Sign Out</string>
+    <string name="admin_stats_title">Admin Stats</string>
+</resources>

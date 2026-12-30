@@ -1,0 +1,6 @@
+{
+  "name": "Survive Time",
+  "description": "Competitive survival esports tournament app for matches, leaderboards, and wallet tracking powered by Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

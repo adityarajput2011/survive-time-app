@@ -1,0 +1,1074 @@
+package com.example
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import coil.compose.AsyncImage
+import com.example.data.remote.RealtimeEvent
+import com.example.data.repository.isAuthorizedAdminProfile
+import com.example.ui.components.PulseReticleLogo
+import com.example.ui.components.formatCurrency
+import com.example.ui.components.neonOuterGlow
+import com.example.ui.screens.AdminStatsScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LeaderboardScreen
+import com.example.ui.screens.MatchesScreen
+import com.example.ui.screens.MyMatchesScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.TournamentDetailBottomSheet
+import com.example.ui.screens.WalletScreen
+import com.example.ui.theme.DeepNeonBlue
+import com.example.ui.theme.DeepNeonBlueFill
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ElectricCyanBright
+import com.example.ui.theme.ElectricCyanNeon
+import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.NeonCard
+import com.example.ui.theme.NeonCardBorder
+import com.example.ui.theme.NeonCardOuterGlow
+import com.example.ui.theme.NeonElevated
+import com.example.ui.theme.NeonSurface
+import com.example.ui.theme.PureBlack
+import com.example.ui.theme.SurviveTimeTheme
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.AdminStatsViewModel
+import com.example.ui.viewmodel.AuthViewModel
+import com.example.ui.viewmodel.LeaderboardViewModel
+import com.example.ui.viewmodel.MatchesViewModel
+import com.example.ui.viewmodel.WalletViewModel
+import kotlinx.coroutines.launch
+
+object NavRoutes {
+  const val HOME = "home"
+  const val TOURNAMENTS = "tournaments"
+  const val MY_MATCHES = "my_matches"
+  const val LEADERBOARD = "leaderboard"
+  const val WALLET = "wallet"
+  const val PROFILE = "profile"
+  const val ADMIN_STATS = "admin_stats"
+}
+
+sealed class NavTabIcon {
+  data class Vector(val selected: ImageVector, val unselected: ImageVector) : NavTabIcon()
+  data class Drawable(val resId: Int) : NavTabIcon()
+}
+
+data class BottomNavDestination(
+  val route: String,
+  val labelRes: Int,
+  val icon: NavTabIcon,
+  val testTag: String,
+)
+
+class MainActivity : ComponentActivity() {
+  private val pendingRecoveryToken = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    extractRecoveryToken(intent)?.let { pendingRecoveryToken.value = it }
+    val container = (application as SurviveTimeApp).container
+
+    setContent {
+      SurviveTimeTheme {
+        val recoveryToken by pendingRecoveryToken.collectAsStateWithLifecycle()
+        SurviveTimeRoot(
+          container = container,
+          incomingRecoveryToken = recoveryToken,
+          onConsumeRecoveryToken = { pendingRecoveryToken.value = null },
+        )
+      }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    extractRecoveryToken(intent)?.let { pendingRecoveryToken.value = it }
+  }
+
+  private fun extractRecoveryToken(intent: Intent?): String? {
+    val uri: Uri = intent?.data ?: return null
+    val isResetHost = uri.scheme.equals("survivetime", ignoreCase = true) &&
+      uri.host.equals("reset-password", ignoreCase = true)
+    if (!isResetHost && uri.path?.contains("reset-password", ignoreCase = true) != true) {
+      return null
+    }
+    val fragment = uri.fragment.orEmpty()
+    val fragmentParams = fragment.split("&").mapNotNull { part ->
+      val idx = part.indexOf('=')
+      if (idx > 0) part.substring(0, idx) to Uri.decode(part.substring(idx + 1)) else null
+    }.toMap()
+    val queryType = uri.getQueryParameter("type") ?: fragmentParams["type"]
+    val accessToken = uri.getQueryParameter("access_token") ?: fragmentParams["access_token"]
+    return if (!accessToken.isNullOrBlank() && (queryType == null || queryType.equals("recovery", ignoreCase = true))) {
+      accessToken
+    } else {
+      null
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SurviveTimeRoot(
+  container: AppContainer,
+  incomingRecoveryToken: String? = null,
+  onConsumeRecoveryToken: () -> Unit = {},
+) {
+  val authViewModel: AuthViewModel = viewModel(
+    factory = AuthViewModel.Factory(container.authRepository)
+  )
+  val authState by authViewModel.uiState.collectAsStateWithLifecycle()
+
+  LaunchedEffect(incomingRecoveryToken) {
+    if (!incomingRecoveryToken.isNullOrBlank()) {
+      authViewModel.enterPasswordRecovery(incomingRecoveryToken)
+      onConsumeRecoveryToken()
+    }
+  }
+
+  if (authState.isInitializing) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(PureBlack),
+      contentAlignment = Alignment.Center,
+    ) {
+      PulseReticleLogo(reticleSize = 52.dp, showTitle = true, subtitle = "INITIALIZING")
+    }
+    return
+  }
+
+  if (!authState.isAuthenticated || !authState.recoveryAccessToken.isNullOrBlank()) {
+    LaunchedEffect(Unit) {
+      container.realtimeClient.disconnect()
+    }
+    AuthScreen(
+      authState = authState,
+      onSignIn = authViewModel::signIn,
+      onSignUp = authViewModel::signUp,
+      onForgotPassword = authViewModel::sendPasswordReset,
+      onLookupMaskedEmail = authViewModel::lookupMaskedEmailForPhone,
+      onChangePassword = authViewModel::changePassword,
+      onCompleteRecovery = authViewModel::completeRecoveryPasswordReset,
+      onCancelRecovery = authViewModel::cancelRecoveryMode,
+      onClearMessages = authViewModel::clearMessages,
+    )
+    return
+  }
+
+  val matchesViewModel: MatchesViewModel = viewModel(
+    factory = MatchesViewModel.Factory(container.tournamentRepository)
+  )
+  val leaderboardViewModel: LeaderboardViewModel = viewModel(
+    factory = LeaderboardViewModel.Factory(container.leaderboardRepository)
+  )
+  val walletViewModel: WalletViewModel = viewModel(
+    factory = WalletViewModel.Factory(container.walletRepository)
+  )
+  val adminStatsViewModel: AdminStatsViewModel = viewModel(
+    factory = AdminStatsViewModel.Factory(container.adminStatsRepository, container.sessionStore)
+  )
+
+  val matchesState by matchesViewModel.uiState.collectAsStateWithLifecycle()
+  val leaderboardState by leaderboardViewModel.uiState.collectAsStateWithLifecycle()
+  val walletState by walletViewModel.uiState.collectAsStateWithLifecycle()
+  val adminStatsState by adminStatsViewModel.uiState.collectAsStateWithLifecycle()
+  val pollVote by container.sessionStore.pollVoteFlow.collectAsStateWithLifecycle(initialValue = null)
+  val savedPlayerName by container.sessionStore.playerNameFlow(authState.userId).collectAsStateWithLifecycle(initialValue = null)
+
+  var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
+
+  val navController = rememberNavController()
+  val navBackStackEntry by navController.currentBackStackEntryAsState()
+  val currentDestination = navBackStackEntry?.destination
+  val currentRoute = currentDestination?.route
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val currentRouteState by rememberUpdatedState(currentRoute)
+  val currentUserIdState by rememberUpdatedState(authState.userId)
+  val currentAdminUnlockedState by rememberUpdatedState(adminStatsState.isAdminUnlocked)
+  val lastRouteSyncMs = remember { mutableMapOf<String, Long>() }
+  val hasHandledInitialResume = remember { mutableStateOf(false) }
+  val hasInitializedRouteRef = remember { mutableStateOf(false) }
+
+  fun silentRefetchForRoute(route: String?, userId: String?, force: Boolean = false) {
+    val key = route ?: NavRoutes.HOME
+    val now = System.currentTimeMillis()
+    val previous = lastRouteSyncMs[key] ?: 0L
+    if (!force && (now - previous) < 2_500L) return
+    lastRouteSyncMs[key] = now
+
+    when (key) {
+      NavRoutes.HOME -> {
+        authViewModel.refreshProfile(silent = true)
+        matchesViewModel.refresh(silent = true)
+      }
+      NavRoutes.TOURNAMENTS -> {
+        matchesViewModel.refresh(silent = true)
+      }
+      NavRoutes.MY_MATCHES -> {
+        matchesViewModel.refreshMyMatches(silent = true)
+      }
+      NavRoutes.LEADERBOARD -> {
+        leaderboardViewModel.loadLeaderboard(silent = true)
+      }
+      NavRoutes.WALLET -> {
+        authViewModel.refreshProfile(silent = true)
+        walletViewModel.loadRequests(userId, silent = true)
+      }
+      NavRoutes.PROFILE -> {
+        authViewModel.refreshProfile(silent = true)
+        matchesViewModel.refreshMyMatches(silent = true)
+      }
+      NavRoutes.ADMIN_STATS -> {
+        if (currentAdminUnlockedState) {
+          adminStatsViewModel.loadDashboard(silent = true)
+        }
+      }
+    }
+  }
+
+  LaunchedEffect(authState.userId) {
+    val uid = authState.userId
+    adminStatsViewModel.resetGateOnAccountSwitch()
+    lastRouteSyncMs.clear()
+    hasInitializedRouteRef.value = false
+    matchesViewModel.loadInitial(uid)
+    leaderboardViewModel.loadLeaderboard("all", silent = false)
+    walletViewModel.loadRequests(uid, silent = false)
+    if (!uid.isNullOrBlank()) {
+      container.realtimeClient.connectForUser(uid)
+    } else {
+      container.realtimeClient.disconnect()
+    }
+  }
+
+  // Forward refreshed JWT tokens to active Realtime channels automatically
+  LaunchedEffect(authState.userId) {
+    container.sessionStore.sessionFlow.collect { session ->
+      if (session.isAuthenticated && session.userId == authState.userId) {
+        container.realtimeClient.updateAccessToken(session.accessToken)
+      }
+    }
+  }
+
+  // Subscribe to Realtime events (tournaments, notices, profiles, reconnects)
+  LaunchedEffect(authState.userId) {
+    container.realtimeClient.events.collect { event ->
+      when (event) {
+        is RealtimeEvent.TournamentChanged -> {
+          matchesViewModel.applyRealtimeEvent(event)
+          if (currentAdminUnlockedState) {
+            adminStatsViewModel.loadDashboard(silent = true)
+          }
+        }
+        is RealtimeEvent.NoticeChanged -> {
+          matchesViewModel.applyRealtimeEvent(event)
+        }
+        is RealtimeEvent.ProfileChanged -> {
+          val record = event.newRecord
+          if (record != null) {
+            authViewModel.applyRealtimeProfile(record)
+          }
+          authViewModel.refreshProfile(silent = true)
+        }
+        is RealtimeEvent.Reconnected -> {
+          authViewModel.refreshProfile(silent = true)
+          silentRefetchForRoute(currentRouteState, currentUserIdState, force = true)
+        }
+      }
+    }
+  }
+
+  // Silent tab-switch refetch (keeps existing UI visible, no spinner or login reset)
+  LaunchedEffect(currentRoute) {
+    if (currentRoute == null) return@LaunchedEffect
+    if (!hasInitializedRouteRef.value) {
+      hasInitializedRouteRef.value = true
+      lastRouteSyncMs[currentRoute] = System.currentTimeMillis()
+      return@LaunchedEffect
+    }
+    silentRefetchForRoute(currentRoute, authState.userId)
+  }
+
+  // Lifecycle-aware Realtime cleanup on unmount/stop & silent refetch on resume (visibilitychange equivalent)
+  DisposableEffect(lifecycleOwner, authState.userId) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START -> {
+          currentUserIdState?.let { uid ->
+            if (uid.isNotBlank()) container.realtimeClient.connectForUser(uid)
+          }
+        }
+        Lifecycle.Event.ON_RESUME -> {
+          if (!hasHandledInitialResume.value) {
+            hasHandledInitialResume.value = true
+          } else {
+            authViewModel.refreshProfile(silent = true)
+            silentRefetchForRoute(currentRouteState, currentUserIdState, force = true)
+          }
+        }
+        Lifecycle.Event.ON_STOP -> {
+          container.realtimeClient.disconnect()
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      container.realtimeClient.disconnect()
+    }
+  }
+
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+
+  // Exactly 4 bottom navigation tabs: Home, Tournaments, My Matches, Leaderboard
+  val destinations = remember {
+    listOf(
+      BottomNavDestination(
+        route = NavRoutes.HOME,
+        labelRes = R.string.nav_home,
+        icon = NavTabIcon.Vector(Icons.Filled.Home, Icons.Outlined.Home),
+        testTag = "nav_home",
+      ),
+      BottomNavDestination(
+        route = NavRoutes.TOURNAMENTS,
+        labelRes = R.string.nav_tournaments,
+        icon = NavTabIcon.Vector(Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents),
+        testTag = "nav_tournaments",
+      ),
+      BottomNavDestination(
+        route = NavRoutes.MY_MATCHES,
+        labelRes = R.string.nav_my_matches,
+        icon = NavTabIcon.Drawable(R.drawable.ic_nav_swords),
+        testTag = "nav_my_matches",
+      ),
+      BottomNavDestination(
+        route = NavRoutes.LEADERBOARD,
+        labelRes = R.string.nav_leaderboard,
+        icon = NavTabIcon.Drawable(R.drawable.ic_nav_leaderboard),
+        testTag = "nav_leaderboard",
+      ),
+    )
+  }
+
+  val showMainChrome = currentRoute in listOf(
+    NavRoutes.HOME,
+    NavRoutes.TOURNAMENTS,
+    NavRoutes.MY_MATCHES,
+    NavRoutes.LEADERBOARD,
+  ) || currentRoute == null
+
+  val showTopHeader = currentRoute == NavRoutes.HOME || currentRoute == null
+
+  fun navigateTab(route: String) {
+    navController.navigate(route) {
+      popUpTo(navController.graph.findStartDestination().id) {
+        saveState = true
+      }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
+  val playerIgn = authState.profile?.in_game_name?.takeIf { it.isNotBlank() } ?: "Survivor"
+  val isAuthorizedAdmin = remember(authState.profile) {
+    isAuthorizedAdminProfile(authState.profile)
+  }
+
+  BoxWithConstraints(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(PureBlack)
+  ) {
+    val useNavigationRail = maxWidth >= 840.dp
+
+    Row(modifier = Modifier.fillMaxSize()) {
+      if (showMainChrome && useNavigationRail) {
+        NavigationRail(
+          containerColor = NeonSurface,
+          contentColor = Color.White,
+          modifier = Modifier.fillMaxHeight(),
+        ) {
+          Spacer(modifier = Modifier.size(12.dp))
+          destinations.forEach { dest ->
+            val isSelected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+            val label = stringResource(dest.labelRes)
+            NavigationRailItem(
+              selected = isSelected,
+              onClick = { navigateTab(dest.route) },
+              icon = {
+                NavDestinationIcon(
+                  icon = dest.icon,
+                  isSelected = isSelected,
+                  contentDescription = label,
+                  tint = if (isSelected) ElectricCyanNeon else Color(0xFF9CA3AF),
+                )
+              },
+              label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+              colors = NavigationRailItemDefaults.colors(
+                selectedIconColor = ElectricCyanNeon,
+                selectedTextColor = ElectricCyanNeon,
+                indicatorColor = Color.Transparent,
+                unselectedIconColor = Color(0xFF9CA3AF),
+                unselectedTextColor = Color(0xFF9CA3AF),
+              ),
+              modifier = Modifier.testTag(dest.testTag),
+            )
+          }
+        }
+      }
+
+      Scaffold(
+        modifier = Modifier.weight(1f),
+        containerColor = PureBlack,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+          if (showTopHeader) {
+            TopAppBar(
+              title = {
+                // Top bar left: Cyan-bordered avatar circle + bold "SURVIVE TIME" and IGN below
+                Row(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .minimumInteractiveComponentSize()
+                    .clickable { navController.navigate(NavRoutes.PROFILE) }
+                    .padding(end = 6.dp)
+                    .testTag("topbar_profile_button"),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Surface(
+                    shape = CircleShape,
+                    color = DeepNeonBlueFill,
+                    border = BorderStroke(1.5.dp, ElectricCyanNeon),
+                    modifier = Modifier
+                      .size(40.dp)
+                      .neonOuterGlow(
+                        glowColor = NeonCardOuterGlow,
+                        cornerRadius = 20.dp,
+                        spread = 3.dp,
+                        layers = 2,
+                      ),
+                  ) {
+                    Box(
+                      contentAlignment = Alignment.Center,
+                      modifier = Modifier.fillMaxSize(),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = "Player Profile",
+                        tint = ElectricCyanNeon,
+                        modifier = Modifier.size(20.dp),
+                      )
+                      val avatarUrl = authState.profile?.avatar_url?.takeIf { it.isNotBlank() }
+                      if (avatarUrl != null) {
+                        AsyncImage(
+                          model = avatarUrl,
+                          contentDescription = "Player avatar",
+                          contentScale = ContentScale.Crop,
+                          modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                        )
+                      }
+                    }
+                  }
+                  Column {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                      Text(
+                        text = "SURVIVE",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color.White,
+                        maxLines = 1,
+                      )
+                      Text(
+                        text = "TIME",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = ElectricCyanNeon,
+                        maxLines = 1,
+                      )
+                    }
+                    Text(
+                      text = playerIgn.uppercase(),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextSecondary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              },
+              actions = {
+                // Circular glowing notification bell button
+                Box(
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .padding(end = 6.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Surface(
+                    onClick = { showNotificationsDialog = true },
+                    shape = CircleShape,
+                    color = NeonCard,
+                    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                      .size(40.dp)
+                      .neonOuterGlow(
+                        glowColor = NeonCardOuterGlow,
+                        cornerRadius = 20.dp,
+                        spread = 3.5.dp,
+                        layers = 2,
+                      )
+                      .testTag("topbar_notifications_button"),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Icon(
+                        imageVector = Icons.Filled.Notifications,
+                        contentDescription = "Notifications",
+                        tint = ElectricCyanBright,
+                        modifier = Modifier.size(19.dp),
+                      )
+                    }
+                  }
+                }
+
+                // Wallet balance pill on the right with crisp 1px cyan border + tight glow
+                Surface(
+                  onClick = { navController.navigate(NavRoutes.WALLET) },
+                  shape = RoundedCornerShape(12.dp),
+                  color = NeonCard,
+                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.75f)),
+                  modifier = Modifier
+                    .padding(end = 12.dp)
+                    .neonOuterGlow(
+                      glowColor = NeonCardOuterGlow,
+                      cornerRadius = 12.dp,
+                      spread = 3.5.dp,
+                      layers = 2,
+                    )
+                    .testTag("topbar_wallet_pill"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.AccountBalanceWallet,
+                      contentDescription = "Wallet Balance",
+                      tint = ElectricCyanBright,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    if (authState.isLoadingProfile && authState.profile == null) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = ElectricCyan,
+                      )
+                    } else {
+                      Text(
+                        text = formatCurrency(authState.profile?.wallet_balance ?: 0.0),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color.White,
+                      )
+                    }
+                  }
+                }
+              },
+              colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = PureBlack,
+                titleContentColor = Color.White,
+              ),
+            )
+          }
+        },
+        bottomBar = {
+          if (showMainChrome && !useNavigationRail) {
+            SurviveTimeBottomNavBar(
+              destinations = destinations,
+              isRouteSelected = { route ->
+                currentDestination?.hierarchy?.any { it.route == route } == true
+              },
+              onSelectRoute = ::navigateTab,
+            )
+          }
+        },
+      ) { innerPadding ->
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
+            .then(if (showMainChrome && !showTopHeader) Modifier.statusBarsPadding() else Modifier)
+        ) {
+          NavHost(
+            navController = navController,
+            startDestination = NavRoutes.HOME,
+          ) {
+            composable(NavRoutes.HOME) {
+              HomeScreen(
+                profile = authState.profile,
+                matchesState = matchesState,
+                selectedPollOption = pollVote,
+                noticeText = adminStatsState.noticeBannerText,
+                onVotePoll = { optionId ->
+                  scope.launch {
+                    container.sessionStore.savePollVote(optionId)
+                    snackbarHostState.showSnackbar("Vote recorded!")
+                  }
+                },
+                onOpenAllMatches = {
+                  matchesViewModel.selectModeFilter(null)
+                  navigateTab(NavRoutes.TOURNAMENTS)
+                },
+                onOpenFreeMatches = {
+                  matchesViewModel.selectModeFilter("Free Match")
+                  navigateTab(NavRoutes.TOURNAMENTS)
+                },
+                onRefresh = {
+                  authViewModel.refreshProfile(silent = false)
+                  matchesViewModel.refresh(silent = false)
+                },
+                onShowFeedback = { msg ->
+                  scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+                isRefreshing = matchesState.isRefreshing || authState.isRefreshingProfile,
+              )
+            }
+            composable(NavRoutes.TOURNAMENTS) {
+              MatchesScreen(
+                state = matchesState,
+                onSelectMode = matchesViewModel::selectModeFilter,
+                onSelectTeamSize = matchesViewModel::selectTeamSizeFilter,
+                onRefresh = { matchesViewModel.refresh(silent = false) },
+                onLoadNextPage = matchesViewModel::loadNextPage,
+                onOpenTournament = matchesViewModel::openTournamentDetails,
+              )
+            }
+            composable(NavRoutes.MY_MATCHES) {
+              MyMatchesScreen(
+                matchesState = matchesState,
+                onOpenTournamentDetail = matchesViewModel::openTournamentDetails,
+                onBrowseTournaments = { navigateTab(NavRoutes.TOURNAMENTS) },
+                onRefresh = { matchesViewModel.refreshMyMatches(silent = false) },
+                onCopiedFeedback = { msg ->
+                  scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+              )
+            }
+            composable(NavRoutes.LEADERBOARD) {
+              LeaderboardScreen(
+                state = leaderboardState,
+                currentUserId = authState.userId,
+                onSelectPeriod = { period -> leaderboardViewModel.loadLeaderboard(period, silent = false) },
+                onRefresh = {
+                  leaderboardViewModel.loadLeaderboard(
+                    period = leaderboardState.selectedPeriod,
+                    silent = false,
+                    isManualRefresh = true,
+                  )
+                },
+              )
+            }
+            composable(NavRoutes.WALLET) {
+              WalletScreen(
+                profile = authState.profile,
+                walletState = walletState,
+                onSelectTab = walletViewModel::setTab,
+                onSubmitDeposit = { amount, utr, clearInputs ->
+                  walletViewModel.submitDeposit(authState.userId, amount, utr, clearInputs)
+                },
+                onSubmitWithdrawal = { amount, upi, clearInputs ->
+                  walletViewModel.submitWithdrawal(
+                    userId = authState.userId,
+                    amountText = amount,
+                    upiId = upi,
+                    currentBalance = authState.profile?.wallet_balance ?: 0.0,
+                    onSuccess = clearInputs,
+                  )
+                },
+                onRefresh = {
+                  authViewModel.refreshProfile(silent = false)
+                  walletViewModel.loadRequests(
+                    userId = authState.userId,
+                    silent = false,
+                    isManualRefresh = true,
+                  )
+                },
+                onBack = { navController.popBackStack() },
+              )
+            }
+            composable(NavRoutes.PROFILE) {
+              ProfileScreen(
+                authState = authState,
+                matchesState = matchesState,
+                savedPlayerName = savedPlayerName,
+                isAuthorizedAdmin = isAuthorizedAdmin,
+                onSaveProfile = { playerName, ign, uid, phone ->
+                  scope.launch {
+                    authState.userId?.let { container.sessionStore.savePlayerName(it, playerName) }
+                  }
+                  authViewModel.updateProfile(ign, uid, phone)
+                },
+                onUploadAvatar = authViewModel::uploadAvatar,
+                onOpenAdminStats = {
+                  if (isAuthorizedAdmin) {
+                    adminStatsViewModel.lockAdmin()
+                    navController.navigate(NavRoutes.ADMIN_STATS)
+                  }
+                },
+                onSignOut = authViewModel::signOut,
+                onShowFeedback = { msg ->
+                  scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+                onBack = { navController.popBackStack() },
+              )
+            }
+            composable(NavRoutes.ADMIN_STATS) {
+              if (!isAuthorizedAdmin) {
+                LaunchedEffect(Unit) {
+                  adminStatsViewModel.lockAdmin()
+                  val poppedToProfile = navController.popBackStack(NavRoutes.PROFILE, inclusive = false)
+                  if (!poppedToProfile) {
+                    navController.navigate(NavRoutes.HOME) {
+                      popUpTo(navController.graph.findStartDestination().id)
+                      launchSingleTop = true
+                    }
+                  }
+                }
+                Box(modifier = Modifier.fillMaxSize().background(PureBlack))
+                return@composable
+              }
+              AdminStatsScreen(
+                state = adminStatsState,
+                onSetVerifyMode = adminStatsViewModel::setVerifyMode,
+                onVerifyUnlock = adminStatsViewModel::verifyAndUnlock,
+                onLockAdmin = adminStatsViewModel::lockAdmin,
+                onSelectTab = adminStatsViewModel::selectTab,
+                onSelectModeFilter = adminStatsViewModel::selectModeFilter,
+                onRefresh = { adminStatsViewModel.loadDashboard(silent = false, isManualRefresh = true) },
+                onCreateTournament = { title, mode, entry, pool, slots, startsAt ->
+                  adminStatsViewModel.createTournament(title, mode, entry, pool, slots, startsAt)
+                  matchesViewModel.refresh(silent = true)
+                },
+                onUpdateTournament = { id, title, mode, entry, pool, slots, startsAt ->
+                  adminStatsViewModel.updateTournamentDetails(id, title, mode, entry, pool, slots, startsAt)
+                  matchesViewModel.refresh(silent = true)
+                },
+                onUpdateRoom = { id, roomId, roomPass ->
+                  adminStatsViewModel.updateRoomCredentials(id, roomId, roomPass)
+                  matchesViewModel.refresh(silent = true)
+                },
+                onUpdateStatus = { id, status ->
+                  adminStatsViewModel.updateTournamentStatus(id, status)
+                  matchesViewModel.refresh(silent = true)
+                },
+                onDeleteTournament = { id ->
+                  adminStatsViewModel.deleteTournament(id)
+                  matchesViewModel.refresh(silent = true)
+                },
+                onOpenTournamentPlayers = adminStatsViewModel::openTournamentPlayers,
+                onCloseTournamentPlayers = adminStatsViewModel::closeTournamentPlayers,
+                onModerateWalletRequest = { id, newStatus ->
+                  adminStatsViewModel.moderateWalletRequest(id, newStatus)
+                  walletViewModel.loadRequests(authState.userId, silent = true)
+                },
+                onBanPhone = adminStatsViewModel::banPhone,
+                onUnbanPhone = adminStatsViewModel::unbanPhone,
+                onSaveRules = adminStatsViewModel::saveTournamentRules,
+                onSaveNotice = adminStatsViewModel::saveHomeNotice,
+                onAddSubAdmin = adminStatsViewModel::addSubAdminPhone,
+                onRemoveSubAdmin = adminStatsViewModel::removeSubAdminPhone,
+                onBack = {
+                  adminStatsViewModel.lockAdmin()
+                  navController.popBackStack()
+                },
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showNotificationsDialog) {
+    AlertDialog(
+      onDismissRequest = { showNotificationsDialog = false },
+      containerColor = NeonElevated,
+      titleContentColor = Color.White,
+      textContentColor = TextSecondary,
+      title = {
+        Text(
+          text = "Arena Notices",
+          style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = PureBlack,
+            border = BorderStroke(1.dp, DeepNeonBlue),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+              Text("Tournament Rooms", style = MaterialTheme.typography.labelMedium, color = ElectricCyanBright)
+              Text(
+                text = "Room ID & Password appear inside My Matches 15 minutes before start time.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = PureBlack,
+            border = BorderStroke(1.dp, DeepNeonBlue),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+              Text("Wallet Verification", style = MaterialTheme.typography.labelMedium, color = ElectricCyanBright)
+              Text(
+                text = stringResource(R.string.wallet_verification_banner),
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { showNotificationsDialog = false },
+          colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
+          border = BorderStroke(1.dp, ElectricCyan),
+        ) {
+          Text("Got It")
+        }
+      },
+    )
+  }
+
+  TournamentDetailBottomSheet(
+    state = matchesState,
+    onCloseTournament = matchesViewModel::closeTournamentDetails,
+    onJoinTournament = { matchesViewModel.joinSelectedTournament() },
+    onShowFeedback = { msg ->
+      scope.launch { snackbarHostState.showSnackbar(msg) }
+    },
+  )
+}
+
+@Composable
+private fun SurviveTimeBottomNavBar(
+  destinations: List<BottomNavDestination>,
+  isRouteSelected: (String) -> Boolean,
+  onSelectRoute: (String) -> Unit,
+) {
+  val inactiveColor = Color(0xFF9CA3AF)
+  Surface(
+    color = NeonSurface,
+    tonalElevation = 0.dp,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      HorizontalDivider(thickness = 1.dp, color = NeonCardBorder.copy(alpha = 0.55f))
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .height(66.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        destinations.forEach { dest ->
+          val isSelected = isRouteSelected(dest.route)
+          val label = stringResource(dest.labelRes)
+          val itemColor = if (isSelected) ElectricCyanNeon else inactiveColor
+
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxHeight()
+              .semantics { selected = isSelected }
+              .clickable(
+                role = Role.Tab,
+                onClick = { onSelectRoute(dest.route) },
+              )
+              .testTag(dest.testTag),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (isSelected) {
+              Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(
+                  brush = Brush.radialGradient(
+                    colors = listOf(
+                      ElectricCyanNeon.copy(alpha = 0.28f),
+                      ElectricCyanNeon.copy(alpha = 0.08f),
+                      Color.Transparent,
+                    ),
+                    center = Offset(size.width / 2f, size.height * 0.14f),
+                    radius = size.width * 0.78f,
+                  )
+                )
+              }
+              Box(
+                modifier = Modifier
+                  .align(Alignment.TopCenter)
+                  .width(38.dp)
+                  .height(3.dp)
+                  .clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                  .background(ElectricCyanNeon)
+              )
+            }
+
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              NavDestinationIcon(
+                icon = dest.icon,
+                isSelected = isSelected,
+                contentDescription = label,
+                tint = itemColor,
+              )
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = itemColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun NavDestinationIcon(
+  icon: NavTabIcon,
+  isSelected: Boolean,
+  contentDescription: String,
+  tint: Color,
+) {
+  when (icon) {
+    is NavTabIcon.Vector -> {
+      Icon(
+        imageVector = if (isSelected) icon.selected else icon.unselected,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = Modifier.size(22.dp),
+      )
+    }
+    is NavTabIcon.Drawable -> {
+      Icon(
+        painter = painterResource(icon.resId),
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = Modifier.size(22.dp),
+      )
+    }
+  }
+}
+

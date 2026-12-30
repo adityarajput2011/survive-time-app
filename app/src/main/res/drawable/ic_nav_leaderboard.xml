@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Tiny star on top of center podium bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2L12.85,4.15L15.15,4.3L13.35,5.75L13.95,8L12,6.7L10.05,8L10.65,5.75L8.85,4.3L11.15,4.15Z" />
+    <!-- Left ranking bar (2nd place) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,13C4,12.45 4.45,12 5,12H7.5C8.05,12 8.5,12.45 8.5,13V20.5C8.5,21.05 8.05,21.5 7.5,21.5H5C4.45,21.5 4,21.05 4,20.5V13Z" />
+    <!-- Center ranking bar (1st place) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.75,10C9.75,9.45 10.2,9 10.75,9H13.25C13.8,9 14.25,9.45 14.25,10V20.5C14.25,21.05 13.8,21.5 13.25,21.5H10.75C10.2,21.5 9.75,21.05 9.75,20.5V10Z" />
+    <!-- Right ranking bar (3rd place) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.5,15C15.5,14.45 15.95,14 16.5,14H19C19.55,14 20,14.45 20,15V20.5C20,21.05 19.55,21.5 19,21.5H16.5C15.95,21.5 15.5,21.05 15.5,20.5V15Z" />
+</vector>
