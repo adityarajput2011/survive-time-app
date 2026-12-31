@@ -1,0 +1,35 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net: Auth, players, wallets, deposits, withdrawals,
+    // ledger, matches, and leaderboard live strictly in Supabase — never in Firestore.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Live public app configuration documents (Spark plan, no Firebase Auth phone claims):
+    // - app_config/security (multiQrSlots, defaultFallbackUpi)
+    // - app_config/wallet_limits (minDeposit, maxDeposit, minWithdrawal, maxWithdrawal)
+    // - app_config/support_links (telegram, whatsapp, youtube, instagram, tagline, appShareLink)
+    // Single-document reads only; raw client writes strictly denied.
+    match /app_config/{docId} {
+      allow get: if docId in ['security', 'wallet_limits', 'support_links'];
+      allow list, create, update, delete: if false;
+    }
+
+    // Admin gate verification config (authorizedPhone "6203098554" + SHA-256 PIN hash only).
+    // Never store plaintext PINs here. Single-document read only; raw client writes strictly denied.
+    match /admin_gate/{docId} {
+      allow get: if docId == 'config';
+      allow list, create, update, delete: if false;
+    }
+
+    // Spark quota & retention telemetry logs only (never balances, UTR, matches, or leaderboard).
+    // Read/write gated strictly closed to raw unauthenticated clients.
+    match /telemetry_logs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

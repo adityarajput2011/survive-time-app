@@ -1,5 +1,9 @@
 package com.example.data.remote
 
+import com.example.data.model.AdminAdjustWalletRpcRequest
+import com.example.data.model.AdminModerateWalletRequestMinimalRpcRequest
+import com.example.data.model.AdminModerateWalletRequestRpcRequest
+import com.example.data.model.AdminRemoveLeaderboardRpcRequest
 import com.example.data.model.AuthPhoneSignInRequest
 import com.example.data.model.AuthRecoverRequest
 import com.example.data.model.AuthRefreshRequest
@@ -9,12 +13,20 @@ import com.example.data.model.AuthSignUpRequest
 import com.example.data.model.AuthUpdateUserRequest
 import com.example.data.model.BannedPhone
 import com.example.data.model.BannedPhoneInsertRequest
+import com.example.data.model.ClearOldTransactionsRpcRequest
+import com.example.data.model.GetTournamentParticipantsRpcRequest
+import com.example.data.model.JoinTournamentAtomicRpcRequest
 import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LookupAuthEmailByPhoneRequest
+import com.example.data.model.ModeBannerRecord
+import com.example.data.model.ModeBannerUpsertRequest
 import com.example.data.model.Notice
+import com.example.data.model.NoticeInsertRequest
 import com.example.data.model.Profile
+import com.example.data.model.ProfileFcmTokenUpdateRequest
 import com.example.data.model.ProfileInsertRequest
 import com.example.data.model.ProfileUpdateRequest
+import com.example.data.model.SendRoomNotificationRequest
 import com.example.data.model.StorageSignRequest
 import com.example.data.model.StorageSignResponse
 import com.example.data.model.SupabaseAuthUser
@@ -22,10 +34,14 @@ import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.data.model.TournamentEntryInsertRequest
 import com.example.data.model.TournamentInsertRequest
+import com.example.data.model.TournamentParticipantUpdateRequest
 import com.example.data.model.TournamentUpdateRequest
+import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.model.WalletRequestInsert
+import com.example.data.model.WalletRequestStatusOnlyUpdate
 import com.example.data.model.WalletRequestStatusUpdate
+import com.example.data.model.WalletTransactionInsertRequest
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -102,6 +118,14 @@ interface SupabaseRestApi {
     @Header("Authorization") authorization: String? = null,
   ): Response<List<Profile>>
 
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/profiles")
+  suspend fun updateProfileFcmToken(
+    @Query("id") idFilter: String,
+    @Body body: ProfileFcmTokenUpdateRequest,
+    @Header("Authorization") authorization: String? = null,
+  ): Response<List<Profile>>
+
   /**
    * Exact registered player count using Supabase PostgREST Count.EXACT head request.
    */
@@ -115,12 +139,51 @@ interface SupabaseRestApi {
   @GET("rest/v1/tournaments")
   suspend fun getTournaments(
     @Query("select") select: String = "*",
-    @Query("order") order: String = "starts_at.asc.nullslast,created_at.desc",
+    @Query("order") order: String = "starts_at.asc.nullslast,created_at.asc,id.asc",
     @Query("mode") modeFilter: String? = null,
     @Query("or") orFilter: String? = null,
     @Query("offset") offset: Int = 0,
     @Query("limit") limit: Int = 25,
   ): Response<List<Tournament>>
+
+  @GET("rest/v1/tournaments")
+  suspend fun getTournamentById(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Query("limit") limit: Int = 1,
+  ): Response<List<Tournament>>
+
+  @GET("rest/v1/tournaments")
+  suspend fun getTournamentsByIds(
+    @Query("id") idInFilter: String,
+    @Query("select") select: String = "*",
+  ): Response<List<Tournament>>
+
+  @GET("rest/v1/tournament_participants")
+  suspend fun getUserParticipants(
+    @Query("user_id") userIdFilter: String,
+    @Query("select") select: String = "*",
+  ): Response<List<TournamentEntry>>
+
+  @GET("rest/v1/tournament_participants")
+  suspend fun getTournamentParticipantsTable(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "slot_number.asc",
+  ): Response<List<TournamentEntry>>
+
+  @GET("rest/v1/tournament_participants")
+  suspend fun getTournamentParticipantsForIds(
+    @Query("tournament_id") tournamentIdInFilter: String,
+    @Query("select") select: String = "id,tournament_id,user_id,slot_number",
+  ): Response<List<TournamentEntry>>
+
+  @Headers("Prefer: count=exact")
+  @HEAD("rest/v1/tournament_participants")
+  suspend fun getTournamentParticipantsCountHead(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("select") select: String = "id",
+  ): Response<Void>
 
   @GET("rest/v1/tournament_entries")
   suspend fun getUserEntries(
@@ -136,6 +199,12 @@ interface SupabaseRestApi {
     @Query("order") order: String = "slot_number.asc.nullslast,created_at.asc",
   ): Response<List<TournamentEntry>>
 
+  @GET("rest/v1/tournament_entries")
+  suspend fun getTournamentEntriesForIds(
+    @Query("tournament_id") tournamentIdInFilter: String,
+    @Query("select") select: String = "id,tournament_id,user_id,slot_number",
+  ): Response<List<TournamentEntry>>
+
   @Headers("Prefer: count=exact")
   @HEAD("rest/v1/tournament_entries")
   suspend fun getTournamentEntriesCountHead(
@@ -147,6 +216,16 @@ interface SupabaseRestApi {
   @POST("rest/v1/tournament_entries")
   suspend fun createTournamentEntry(
     @Body body: TournamentEntryInsertRequest,
+  ): Response<List<TournamentEntry>>
+
+  @POST("rest/v1/rpc/join_tournament_atomic")
+  suspend fun joinTournamentAtomic(
+    @Body body: JoinTournamentAtomicRpcRequest,
+  ): Response<ResponseBody>
+
+  @POST("rest/v1/rpc/get_tournament_participants")
+  suspend fun getTournamentParticipants(
+    @Body body: GetTournamentParticipantsRpcRequest,
   ): Response<List<TournamentEntry>>
 
   /**
@@ -167,6 +246,22 @@ interface SupabaseRestApi {
     @Query("order") order: String = "created_at.desc",
   ): Response<List<WalletRequest>>
 
+  @GET("rest/v1/wallet_transactions")
+  suspend fun getWalletTransactions(
+    @Query("user_id") userIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 100,
+  ): Response<List<WalletLedgerEntry>>
+
+  @GET("rest/v1/wallet_ledger")
+  suspend fun getWalletLedger(
+    @Query("user_id") userIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 100,
+  ): Response<List<WalletLedgerEntry>>
+
   @Headers("Prefer: return=representation")
   @POST("rest/v1/wallet_requests")
   suspend fun createWalletRequest(
@@ -181,11 +276,27 @@ interface SupabaseRestApi {
     @Query("limit") limit: Int = 150,
   ): Response<List<WalletRequest>>
 
+  @GET("rest/v1/wallet_requests")
+  suspend fun getWalletRequestById(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Query("limit") limit: Int = 1,
+  ): Response<List<WalletRequest>>
+
   @Headers("Prefer: return=representation")
   @PATCH("rest/v1/wallet_requests")
   suspend fun updateWalletRequestStatus(
     @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
     @Body body: WalletRequestStatusUpdate,
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/wallet_requests")
+  suspend fun updateWalletRequestStatusOnly(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Body body: WalletRequestStatusOnlyUpdate,
   ): Response<List<WalletRequest>>
 
   @Headers("Prefer: return=representation")
@@ -201,10 +312,38 @@ interface SupabaseRestApi {
     @Body body: TournamentUpdateRequest,
   ): Response<List<Tournament>>
 
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/tournament_participants")
+  suspend fun updateTournamentParticipant(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("user_id") userIdFilter: String,
+    @Body body: TournamentParticipantUpdateRequest,
+  ): Response<List<TournamentEntry>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/tournament_entries")
+  suspend fun updateTournamentEntry(
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("user_id") userIdFilter: String,
+    @Body body: TournamentParticipantUpdateRequest,
+  ): Response<List<TournamentEntry>>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/wallet_transactions")
+  suspend fun createWalletTransaction(
+    @Body body: WalletTransactionInsertRequest,
+  ): Response<List<WalletLedgerEntry>>
+
   @DELETE("rest/v1/tournaments")
   suspend fun deleteTournament(
     @Query("id") idFilter: String,
   ): Response<Void>
+
+  @GET("rest/v1/profiles")
+  suspend fun getProfilesByIds(
+    @Query("id") idInFilter: String,
+    @Query("select") select: String = "id,in_game_name,free_fire_uid",
+  ): Response<List<Profile>>
 
   @GET("rest/v1/profiles")
   suspend fun getAllProfiles(
@@ -236,6 +375,56 @@ interface SupabaseRestApi {
     @Query("order") order: String = "created_at.desc",
     @Query("limit") limit: Int = 20,
   ): Response<List<Notice>>
+
+  @Headers("Prefer: return=representation")
+  @POST("rest/v1/notices")
+  suspend fun createNotice(
+    @Body body: NoticeInsertRequest,
+  ): Response<List<Notice>>
+
+  @POST("rest/v1/rpc/admin_adjust_player_wallet")
+  suspend fun adminAdjustPlayerWallet(
+    @Body body: AdminAdjustWalletRpcRequest,
+  ): Response<Profile>
+
+  @POST("rest/v1/rpc/admin_moderate_wallet_request")
+  suspend fun adminModerateWalletRequest(
+    @Body body: AdminModerateWalletRequestRpcRequest,
+  ): Response<WalletRequest>
+
+  @POST("rest/v1/rpc/admin_moderate_wallet_request")
+  suspend fun adminModerateWalletRequestMinimal(
+    @Body body: AdminModerateWalletRequestMinimalRpcRequest,
+  ): Response<WalletRequest>
+
+  @POST("rest/v1/rpc/admin_remove_from_leaderboard")
+  suspend fun adminRemoveFromLeaderboard(
+    @Body body: AdminRemoveLeaderboardRpcRequest,
+  ): Response<Void>
+
+  @POST("rest/v1/rpc/admin_clear_old_transactions")
+  suspend fun adminClearOldTransactions(
+    @Body body: ClearOldTransactionsRpcRequest = ClearOldTransactionsRpcRequest(),
+  ): Response<Int>
+
+  @GET("rest/v1/mode_banners")
+  suspend fun getModeBanners(
+    @Query("select") select: String = "*",
+  ): Response<List<ModeBannerRecord>>
+
+  @Headers("Prefer: resolution=merge-duplicates,return=representation")
+  @POST("rest/v1/mode_banners")
+  suspend fun upsertModeBanner(
+    @Query("on_conflict") onConflict: String = "mode_key",
+    @Body body: ModeBannerUpsertRequest,
+  ): Response<List<ModeBannerRecord>>
+}
+
+interface SupabaseFunctionsApi {
+  @POST("functions/v1/send-room-notification")
+  suspend fun sendRoomNotification(
+    @Body body: SendRoomNotificationRequest,
+  ): Response<ResponseBody>
 }
 
 interface SupabaseStorageApi {
@@ -249,6 +438,20 @@ interface SupabaseStorageApi {
 
   @POST("storage/v1/object/sign/avatars/{path}")
   suspend fun createSignedAvatarUrl(
+    @Path(value = "path", encoded = true) path: String,
+    @Body body: StorageSignRequest = StorageSignRequest(),
+  ): Response<StorageSignResponse>
+
+  @POST("storage/v1/object/banners/{path}")
+  suspend fun uploadModeBanner(
+    @Path(value = "path", encoded = true) path: String,
+    @Header("Content-Type") contentType: String,
+    @Header("x-upsert") upsert: String = "true",
+    @Body body: RequestBody,
+  ): Response<ResponseBody>
+
+  @POST("storage/v1/object/sign/banners/{path}")
+  suspend fun createSignedBannerUrl(
     @Path(value = "path", encoded = true) path: String,
     @Body body: StorageSignRequest = StorageSignRequest(),
   ): Response<StorageSignResponse>

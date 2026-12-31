@@ -13,6 +13,15 @@ import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 
+data class ParsedSupabaseError(
+  val httpStatus: Int,
+  val code: String?,
+  val message: String,
+  val details: String?,
+  val hint: String?,
+  val formatted: String,
+)
+
 class SupabaseClient(
   private val sessionStore: SessionStore,
   private val baseUrl: String = BuildConfig.SUPABASE_URL,
@@ -63,6 +72,7 @@ class SupabaseClient(
 
   val authApi: SupabaseAuthApi = retrofit.create(SupabaseAuthApi::class.java)
   val restApi: SupabaseRestApi = retrofit.create(SupabaseRestApi::class.java)
+  val functionsApi: SupabaseFunctionsApi = retrofit.create(SupabaseFunctionsApi::class.java)
   val storageApi: SupabaseStorageApi = retrofit.create(SupabaseStorageApi::class.java)
 
   fun storagePublicUrl(
@@ -119,6 +129,54 @@ class SupabaseClient(
       return "${raw.trim().take(300)} (HTTP ${response.code()})"
     }
     return "$fallback (HTTP ${response.code()})"
+  }
+
+  fun <T> parseRawRpcError(response: Response<T>, fallback: String): ParsedSupabaseError {
+    val status = response.code()
+    val raw = try {
+      response.errorBody()?.string()
+    } catch (_: Exception) {
+      null
+    }
+    if (!raw.isNullOrBlank()) {
+      try {
+        val parsed = errorAdapter.fromJson(raw)
+        if (parsed != null) {
+          val resolvedMessage = parsed.message?.takeIf { it.isNotBlank() }
+            ?: parsed.error_description?.takeIf { it.isNotBlank() }
+            ?: parsed.msg?.takeIf { it.isNotBlank() }
+            ?: parsed.error?.takeIf { it.isNotBlank() }
+            ?: fallback
+          return ParsedSupabaseError(
+            httpStatus = status,
+            code = parsed.code?.takeIf { it.isNotBlank() },
+            message = resolvedMessage,
+            details = parsed.details?.takeIf { it.isNotBlank() },
+            hint = parsed.hint?.takeIf { it.isNotBlank() },
+            formatted = parsed.formatRawRpcError(status, fallback),
+          )
+        }
+      } catch (_: Exception) {
+        // Fall through to raw body formatting below.
+      }
+      val snippet = raw.trim().take(500)
+      return ParsedSupabaseError(
+        httpStatus = status,
+        code = "unparsed",
+        message = snippet,
+        details = null,
+        hint = null,
+        formatted = "HTTP $status\nerror.code: unparsed\nerror.message: $snippet\nerror.details: null",
+      )
+    }
+    return ParsedSupabaseError(
+      httpStatus = status,
+      code = "empty_body",
+      message = fallback,
+      details = null,
+      hint = null,
+      formatted = "HTTP $status\nerror.code: empty_body\nerror.message: $fallback\nerror.details: null",
+    )
   }
 
   fun parseContentRangeTotal(response: Response<*>): Long? {

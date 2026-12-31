@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,55 +12,151 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.ui.components.NeonGlowCard
-import com.example.ui.components.SpinningRefreshIconButton
 import com.example.ui.components.NeonPrimaryCtaButton
+import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
+import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
-import com.example.ui.theme.DeepNeonBlue
+import com.example.ui.components.parseIsoToEpochMillis
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
-import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.ElectricCyanNeon
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
-import com.example.ui.theme.NeonElevated
+import com.example.ui.theme.NeonCardOuterGlow
+import com.example.ui.theme.NeonInputFill
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.MatchesUiState
+import java.util.Locale
+
+enum class MyMatchStatusTab(val label: String) {
+  UPCOMING("Upcoming"),
+  LIVE("Live"),
+  COMPLETED("Match History"),
+}
+
+data class JoinedMatchItem(
+  val entry: TournamentEntry,
+  val tournament: Tournament?,
+  val statusTab: MyMatchStatusTab,
+)
+
+fun classifyMyMatchStatus(status: String?): MyMatchStatusTab {
+  return when (status?.trim()?.lowercase(Locale.US).orEmpty()) {
+    "live", "ongoing", "active", "running", "started" -> MyMatchStatusTab.LIVE
+    "completed", "finished", "ended", "cancelled", "archived" -> MyMatchStatusTab.COMPLETED
+    else -> MyMatchStatusTab.UPCOMING
+  }
+}
+
+fun buildJoinedMatchesForTab(
+  entries: Collection<TournamentEntry>,
+  tournamentsById: Map<String, Tournament>,
+  tab: MyMatchStatusTab,
+): List<JoinedMatchItem> {
+  val lowerMap = tournamentsById.entries.associate { (k, v) -> k.trim().lowercase(Locale.US) to v }
+  return entries
+    .map { entry ->
+      val tid = entry.tournament_id.trim()
+      val tournament = tournamentsById[tid] ?: lowerMap[tid.lowercase(Locale.US)]
+      JoinedMatchItem(
+        entry = entry,
+        tournament = tournament,
+        statusTab = classifyMyMatchStatus(tournament?.status),
+      )
+    }
+    .filter { it.statusTab == tab }
+    .let { list ->
+      if (tab == MyMatchStatusTab.COMPLETED) {
+        list.sortedWith(
+          compareByDescending<JoinedMatchItem> { item ->
+            item.tournament?.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MIN_VALUE
+          }.thenByDescending { item ->
+            parseIsoToEpochMillis(item.entry.created_at) ?: Long.MIN_VALUE
+          }.thenByDescending { item -> item.entry.id }
+        )
+      } else {
+        list.sortedWith(
+          compareBy<JoinedMatchItem>(
+            { item ->
+              item.tournament?.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MAX_VALUE
+            },
+            { item -> parseIsoToEpochMillis(item.entry.created_at) ?: Long.MAX_VALUE },
+            { item -> item.entry.id },
+          )
+        )
+      }
+    }
+}
 
 @Composable
 fun MyMatchesScreen(
@@ -68,14 +165,49 @@ fun MyMatchesScreen(
   onBrowseTournaments: () -> Unit,
   onRefresh: () -> Unit,
   onCopiedFeedback: (String) -> Unit,
+  onBack: () -> Unit = onBrowseTournaments,
+  onOpenNotifications: () -> Unit = {},
 ) {
-  val tournamentsById = matchesState.tournaments.associateBy { it.id }
-  val entries = matchesState.userEntriesByTournamentId.values.toList()
+  var selectedTab by rememberSaveable { mutableStateOf(MyMatchStatusTab.UPCOMING) }
+
+  LaunchedEffect(Unit) {
+    onRefresh()
+  }
+
+  val tournamentsById = remember(matchesState.tournaments, matchesState.joinedTournamentsById) {
+    matchesState.tournaments.associateBy { it.resolvedId() } + matchesState.joinedTournamentsById
+  }
+  val allEntries = matchesState.userEntriesByTournamentId.values
+
+  val upcomingMatchesCount = remember(allEntries, tournamentsById) {
+    buildJoinedMatchesForTab(allEntries, tournamentsById, MyMatchStatusTab.UPCOMING).size
+  }
+  val liveMatchesCount = remember(allEntries, tournamentsById) {
+    buildJoinedMatchesForTab(allEntries, tournamentsById, MyMatchStatusTab.LIVE).size
+  }
+  val completedMatchesCount = remember(allEntries, tournamentsById) {
+    buildJoinedMatchesForTab(allEntries, tournamentsById, MyMatchStatusTab.COMPLETED).size
+  }
+
+  val displayedMatches = remember(matchesState.userEntriesByTournamentId, tournamentsById, selectedTab) {
+    buildJoinedMatchesForTab(allEntries, tournamentsById, selectedTab)
+  }
+
+  val sectionHeaderTitle = when (selectedTab) {
+    MyMatchStatusTab.UPCOMING -> "UPCOMING MATCHES"
+    MyMatchStatusTab.LIVE -> "LIVE MATCHES"
+    MyMatchStatusTab.COMPLETED -> "MATCH HISTORY"
+  }
+  val sectionCountLabel = when (selectedTab) {
+    MyMatchStatusTab.UPCOMING -> "${displayedMatches.size} Upcoming"
+    MyMatchStatusTab.LIVE -> "${displayedMatches.size} Live"
+    MyMatchStatusTab.COMPLETED -> "${displayedMatches.size} Completed"
+  }
 
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(PureBlack),
+      .background(Color(0xFF04070C)),
     contentAlignment = Alignment.TopCenter,
   ) {
     LazyColumn(
@@ -83,92 +215,725 @@ fun MyMatchesScreen(
         .fillMaxSize()
         .widthIn(max = 720.dp)
         .testTag("my_matches_list"),
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      // Top Header: [Ticket] MY TOURNAMENTS + subtitle .... [Bell]
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+          verticalAlignment = Alignment.Top,
         ) {
-          Column {
-            Text(
-              text = "MY MATCHES",
-              style = MaterialTheme.typography.headlineMedium,
-              color = Color.White,
-            )
-            Text(
-              text = "Your active slots, room credentials, and payouts",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-          SpinningRefreshIconButton(
-            isRefreshing = matchesState.isRefreshing,
-            onClick = onRefresh,
-            contentDescription = "Refresh my matches",
-            tint = ElectricCyan,
-            modifier = Modifier.testTag("my_matches_refresh_button"),
-          )
-        }
-      }
-
-      if (entries.isEmpty()) {
-        item {
-          NeonGlowCard(
-            cornerRadius = 18.dp,
-            modifier = Modifier.fillMaxWidth(),
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(28.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(10.dp),
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Icon(
                 imageVector = Icons.Filled.ConfirmationNumber,
                 contentDescription = null,
-                tint = ElectricCyan,
-                modifier = Modifier.size(44.dp),
+                tint = ElectricCyanBright,
+                modifier = Modifier.size(22.dp),
               )
               Text(
-                text = "No Joined Matches Yet",
-                style = MaterialTheme.typography.titleMedium,
+                text = "MY TOURNAMENTS",
+                style = MaterialTheme.typography.titleLarge.copy(
+                  fontWeight = FontWeight.ExtraBold,
+                  letterSpacing = 0.6.sp,
+                ),
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
-              Text(
-                text = "Enter a Survival, Per Kill, or Free Match tournament to reserve your slot and unlock room details.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-              )
-              Spacer(modifier = Modifier.height(4.dp))
-              NeonPrimaryCtaButton(
-                onClick = onBrowseTournaments,
-                cornerRadius = 12.dp,
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(
-                  text = "Browse Tournaments",
-                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                  color = Color.White,
+            }
+            Text(
+              text = "Upcoming tickets, Live Custom Room IDs, and Match History.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+
+          IconButton(
+            onClick = onOpenNotifications,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("my_matches_notifications_button"),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = DeepNeonBlueFill,
+              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+              modifier = Modifier
+                .size(40.dp)
+                .neonOuterGlow(
+                  glowColor = NeonCardOuterGlow,
+                  cornerRadius = 12.dp,
+                  spread = 3.dp,
+                  layers = 2,
+                ),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Filled.Notifications,
+                  contentDescription = "Arena Notices",
+                  tint = ElectricCyanBright,
+                  modifier = Modifier.size(19.dp),
                 )
               }
             }
           }
         }
-      } else {
-        items(items = entries, key = { it.id }) { entry ->
-          val tournament = tournamentsById[entry.tournament_id]
-          MyMatchEntryCard(
-            entry = entry,
-            tournament = tournament,
-            onOpenDetail = { tournament?.let(onOpenTournamentDetail) },
-            onCopiedFeedback = onCopiedFeedback,
+      }
+
+      // Three Status Tabs: Upcoming (n) | Live (n) | Match History (n)
+      item {
+        MyMatchesStatusTabBar(
+          selectedTab = selectedTab,
+          upcomingCount = upcomingMatchesCount,
+          liveCount = liveMatchesCount,
+          completedCount = completedMatchesCount,
+          onSelectTab = { selectedTab = it },
+        )
+      }
+
+      // Section Subheader for Upcoming / Live tabs
+      if (selectedTab != MyMatchStatusTab.COMPLETED) {
+        item {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = ElectricCyan,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = sectionHeaderTitle,
+                style = MaterialTheme.typography.labelLarge.copy(
+                  fontWeight = FontWeight.ExtraBold,
+                  letterSpacing = 0.5.sp,
+                ),
+                color = Color.White,
+              )
+            }
+
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = DeepNeonBlueFill,
+              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.6f)),
+              modifier = Modifier.testTag("my_matches_section_count_pill"),
+            ) {
+              Text(
+                text = sectionCountLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = ElectricCyanBright,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              )
+            }
+          }
+        }
+      }
+
+      if (displayedMatches.isEmpty()) {
+        item {
+          MyMatchesEmptyStateCard(
+            selectedTab = selectedTab,
+            onBrowseTournaments = onBrowseTournaments,
           )
+        }
+      } else {
+        items(items = displayedMatches, key = { it.entry.id }) { item ->
+          if (item.statusTab == MyMatchStatusTab.COMPLETED) {
+            CompletedMatchHistoryCard(
+              entry = item.entry,
+              tournament = item.tournament,
+              modeBannerUrls = matchesState.modeBannerUrls,
+              onOpenDetail = { item.tournament?.let(onOpenTournamentDetail) },
+            )
+          } else {
+            MyMatchEntryCard(
+              entry = item.entry,
+              tournament = item.tournament,
+              statusTab = item.statusTab,
+              modeBannerUrls = matchesState.modeBannerUrls,
+              onOpenDetail = { item.tournament?.let(onOpenTournamentDetail) },
+              onCopiedFeedback = onCopiedFeedback,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MyMatchesStatusTabBar(
+  selectedTab: MyMatchStatusTab,
+  upcomingCount: Int,
+  liveCount: Int,
+  completedCount: Int,
+  onSelectTab: (MyMatchStatusTab) -> Unit,
+) {
+  val hasLiveMatches = liveCount > 0
+  val infiniteTransition = rememberInfiniteTransition(label = "live_dot_transition")
+  val pulseAlpha by infiniteTransition.animateFloat(
+    initialValue = 0.35f,
+    targetValue = 1.0f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 650, easing = LinearEasing),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "pulse_alpha",
+  )
+  val pulseScale by infiniteTransition.animateFloat(
+    initialValue = 0.8f,
+    targetValue = 1.2f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 650, easing = LinearEasing),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "pulse_scale",
+  )
+
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    MyMatchStatusTab.entries.forEach { tab ->
+      val selected = selectedTab == tab
+      val count = when (tab) {
+        MyMatchStatusTab.UPCOMING -> upcomingCount
+        MyMatchStatusTab.LIVE -> liveCount
+        MyMatchStatusTab.COMPLETED -> completedCount
+      }
+      val weight = when (tab) {
+        MyMatchStatusTab.UPCOMING -> 1.0f
+        MyMatchStatusTab.LIVE -> 0.82f
+        MyMatchStatusTab.COMPLETED -> 1.38f
+      }
+      val tabText = "${tab.label} ($count)"
+
+      Surface(
+        onClick = { onSelectTab(tab) },
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) Color(0xFF061B2B) else Color(0xFF070C14),
+        border = BorderStroke(
+          width = if (selected) 1.3.dp else 1.dp,
+          color = if (selected) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.35f),
+        ),
+        modifier = Modifier
+          .weight(weight)
+          .heightIn(min = 48.dp)
+          .then(
+            if (selected) {
+              Modifier.neonOuterGlow(
+                glowColor = NeonCardOuterGlow,
+                cornerRadius = 10.dp,
+                spread = 2.5.dp,
+                layers = 2,
+              )
+            } else {
+              Modifier
+            }
+          )
+          .testTag("my_matches_tab_${tab.name.lowercase(Locale.US)}"),
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 11.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            if (tab == MyMatchStatusTab.LIVE && hasLiveMatches) {
+              Box(
+                modifier = Modifier
+                  .size(7.dp)
+                  .graphicsLayer {
+                    scaleX = pulseScale
+                    scaleY = pulseScale
+                    alpha = pulseAlpha
+                  }
+                  .background(Color(0xFFEF4444), CircleShape)
+                  .testTag("live_blinking_indicator"),
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+            }
+            Text(
+              text = tabText,
+              style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 12.sp,
+              ),
+              color = if (selected) ElectricCyanBright else TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              softWrap = false,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MyMatchesEmptyStateCard(
+  selectedTab: MyMatchStatusTab,
+  onBrowseTournaments: () -> Unit,
+) {
+  val (title, subtitle) = when (selectedTab) {
+    MyMatchStatusTab.UPCOMING ->
+      "No Upcoming Matches" to "Join a Survival, Per Kill, Lone Wolf, or Clash Squad tournament to reserve your slot and unlock room details."
+    MyMatchStatusTab.LIVE ->
+      "No Live Matches Right Now" to "When an upcoming match you joined goes live, it automatically moves here with active room credentials."
+    MyMatchStatusTab.COMPLETED ->
+      "No Completed Matches Yet" to "Finished matches with your kills, final rank, and prize payouts will appear here."
+  }
+
+  NeonGlowCard(
+    cornerRadius = 18.dp,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("my_matches_empty_${selectedTab.name.lowercase(Locale.US)}"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(28.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.ConfirmationNumber,
+        contentDescription = null,
+        tint = ElectricCyan,
+        modifier = Modifier.size(44.dp),
+      )
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        color = Color.White,
+        textAlign = TextAlign.Center,
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodyMedium,
+        color = TextSecondary,
+        textAlign = TextAlign.Center,
+      )
+      if (selectedTab == MyMatchStatusTab.UPCOMING) {
+        Spacer(modifier = Modifier.height(4.dp))
+        NeonPrimaryCtaButton(
+          onClick = onBrowseTournaments,
+          cornerRadius = 12.dp,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.size(8.dp))
+          Text(
+            text = "Browse Tournaments",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun formatTicketMapLabel(tournament: Tournament?): String {
+  if (tournament == null) return "Arena"
+  val raw = resolveTournamentMap(tournament)
+  return raw.lowercase(Locale.US)
+    .split(" ")
+    .joinToString(" ") { word ->
+      word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+    }
+}
+
+@Composable
+private fun CompletedMatchHistoryCard(
+  entry: TournamentEntry,
+  tournament: Tournament?,
+  modeBannerUrls: Map<String, String>,
+  onOpenDetail: () -> Unit,
+) {
+  val modeSpec = tournament?.let { ArenaModeCatalog.findByMode(it.mode) }
+  val bannerFallback = painterResource(modeSpec?.bannerResId ?: R.drawable.img_mode_lone_wolf)
+  val bannerModel: Any = tournament?.banner_url?.takeIf {
+    it.startsWith("http://") || it.startsWith("https://")
+  } ?: modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_mode_lone_wolf
+
+  val matchTitle = tournament?.let {
+    it.title.takeIf { title -> title.isNotBlank() } ?: normalizeModeLabel(it.mode)
+  } ?: "Tournament #${entry.tournament_id.take(8).uppercase(Locale.US)}"
+  val modeLabel = tournament?.let { normalizeModeLabel(it.mode).uppercase(Locale.US) } ?: "MATCH"
+  val mapLabel = formatTicketMapLabel(tournament)
+  val scheduleText = tournament?.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
+  val subtitleText = "$modeLabel • $mapLabel • $scheduleText"
+
+  val payoutAmount = entry.payout ?: 0.0
+  val hasRank = entry.rank != null
+  val hasWon = payoutAmount > 0.0
+  val isPending = !hasRank && !hasWon
+
+  NeonGlowCard(
+    onClick = onOpenDetail,
+    enabled = tournament != null,
+    cornerRadius = 16.dp,
+    borderColor = ElectricCyanNeon.copy(alpha = 0.6f),
+    borderWidth = 1.dp,
+    outerGlowColor = NeonCardOuterGlow,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("my_match_card_${entry.id}"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      // Top section: left thumbnail + right pills/title/subtitle
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .width(92.dp)
+            .height(66.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF060C16)),
+        ) {
+          AsyncImage(
+            model = bannerModel,
+            contentDescription = "$matchTitle Thumbnail",
+            placeholder = bannerFallback,
+            error = bannerFallback,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = Color(0xFF0A1422),
+              border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.5f)),
+            ) {
+              Text(
+                text = "COMPLETED",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.4.sp,
+                ),
+                color = TextSecondary,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = if (hasRank) DeepNeonBlueFill else Color(0xFF0A1422),
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (hasRank) ElectricCyanNeon.copy(alpha = 0.8f) else NeonCardBorder.copy(alpha = 0.55f),
+              ),
+              modifier = Modifier.testTag("my_match_rank_badge_${entry.id}"),
+            ) {
+              Text(
+                text = if (hasRank) "RANK #${entry.rank}" else "RANK PENDING",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.4.sp,
+                ),
+                color = if (hasRank) ElectricCyanBright else TextSecondary,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+          }
+
+          Text(
+            text = matchTitle,
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontWeight = FontWeight.ExtraBold,
+              fontSize = 16.sp,
+            ),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+
+          Text(
+            text = subtitleText,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      HorizontalDivider(thickness = 1.dp, color = NeonCardBorder.copy(alpha = 0.28f))
+
+      // Chips Row: Slot #n | Pool ₹... | Earnings Status
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color = Color(0xFF061626),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.42f)),
+          modifier = Modifier.testTag("my_match_slot_badge_${entry.id}"),
+        ) {
+          Text(
+            text = "Slot #${entry.slot_number ?: "-"}",
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.sp,
+            ),
+            color = ElectricCyanBright,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          )
+        }
+
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color = Color(0xFF0A111D),
+          border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.48f)),
+        ) {
+          Text(
+            text = "Pool ${formatCurrency(tournament?.prize_pool ?: 0.0)}",
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 11.sp,
+            ),
+            color = TextPrimary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        when {
+          hasWon -> {
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = DeepNeonBlueFill,
+              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.EmojiEvents,
+                  contentDescription = null,
+                  tint = ElectricCyanBright,
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = "WON ${formatCurrency(payoutAmount)}",
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.3.sp,
+                  ),
+                  color = ElectricCyanBright,
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
+            }
+          }
+          hasRank -> {
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = Color(0xFF0D1420),
+              border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.48f)),
+            ) {
+              Text(
+                text = "NO PRIZE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 10.5.sp,
+                  letterSpacing = 0.3.sp,
+                ),
+                color = TextMuted,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+              )
+            }
+          }
+          else -> {
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = AmberContainer.copy(alpha = 0.35f),
+              border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.55f)),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Schedule,
+                  contentDescription = null,
+                  tint = AmberWarm,
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = "EARNINGS PENDING",
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.3.sp,
+                  ),
+                  color = AmberWarm,
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Full-width footer action bar
+      Surface(
+        onClick = onOpenDetail,
+        enabled = tournament != null,
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF06101B),
+        border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("my_match_summary_button_${entry.id}"),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          when {
+            isPending -> {
+              Text(
+                text = "Result & Payout Pending",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontWeight = FontWeight.SemiBold,
+                  fontSize = 12.sp,
+                ),
+                color = AmberWarm,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                  .weight(1f)
+                  .padding(end = 8.dp),
+              )
+            }
+            hasWon -> {
+              Text(
+                text = "Prize Credited ${formatCurrency(payoutAmount)}",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontWeight = FontWeight.SemiBold,
+                  fontSize = 12.sp,
+                ),
+                color = ElectricCyanBright,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                  .weight(1f)
+                  .padding(end = 8.dp),
+              )
+            }
+            else -> {
+              Text(
+                text = "Final Standings Available",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontWeight = FontWeight.Medium,
+                  fontSize = 12.sp,
+                ),
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                  .weight(1f)
+                  .padding(end = 8.dp),
+              )
+            }
+          }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = "Match Summary",
+              style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+              ),
+              color = ElectricCyanBright,
+              maxLines = 1,
+              softWrap = false,
+            )
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+              contentDescription = "Open Match Summary",
+              tint = ElectricCyanBright,
+              modifier = Modifier.size(15.dp),
+            )
+          }
         }
       }
     }
@@ -179,132 +944,349 @@ fun MyMatchesScreen(
 private fun MyMatchEntryCard(
   entry: TournamentEntry,
   tournament: Tournament?,
+  statusTab: MyMatchStatusTab,
+  modeBannerUrls: Map<String, String>,
   onOpenDetail: () -> Unit,
   onCopiedFeedback: (String) -> Unit,
 ) {
   val clipboardManager = LocalClipboardManager.current
+  val modeSpec = tournament?.let { ArenaModeCatalog.findByMode(it.mode) }
+  val bannerFallback = painterResource(modeSpec?.bannerResId ?: R.drawable.img_mode_lone_wolf)
+  val bannerModel: Any = tournament?.banner_url?.takeIf {
+    it.startsWith("http://") || it.startsWith("https://")
+  } ?: modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_mode_lone_wolf
+
+  val ticketTitle = tournament?.let {
+    it.title.takeIf { title -> title.isNotBlank() } ?: normalizeModeLabel(it.mode)
+  }?.uppercase(Locale.US) ?: "TOURNAMENT #${entry.tournament_id.take(8).uppercase(Locale.US)}"
+  val mapLabel = formatTicketMapLabel(tournament)
+  val scheduleText = tournament?.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
+
+  val roomIdText = tournament?.room_id?.trim()?.takeIf { it.isNotEmpty() }
+  val roomPassText = tournament?.room_password?.trim()?.takeIf { it.isNotEmpty() }
 
   NeonGlowCard(
     onClick = onOpenDetail,
     enabled = tournament != null,
     cornerRadius = 16.dp,
+    borderColor = ElectricCyanNeon.copy(alpha = 0.68f),
+    borderWidth = 1.dp,
+    outerGlowColor = NeonCardOuterGlow,
     modifier = Modifier
       .fillMaxWidth()
       .testTag("my_match_card_${entry.id}"),
   ) {
-    Column(
-      modifier = Modifier.padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Column(modifier = Modifier.fillMaxWidth()) {
+      // 1. Top Banner Artwork with Survive Time Emblem, SLOT #N green pill, and overlaid Title + Map/Time
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(174.dp)
+          .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
       ) {
+        AsyncImage(
+          model = bannerModel,
+          contentDescription = "$ticketTitle Banner",
+          placeholder = bannerFallback,
+          error = bannerFallback,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(
+              Brush.verticalGradient(
+                colorStops = arrayOf(
+                  0.0f to PureBlack.copy(alpha = 0.22f),
+                  0.45f to Color.Transparent,
+                  0.78f to NeonCard.copy(alpha = 0.72f),
+                  1.0f to NeonCard.copy(alpha = 0.96f),
+                )
+              )
+            )
+        )
+
+        // Top-right electric cyan SLOT #n badge
         Surface(
-          shape = RoundedCornerShape(8.dp),
-          color = DeepNeonBlueFill,
-          border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
+          shape = RoundedCornerShape(999.dp),
+          color = Color(0xFF061B2B),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.85f)),
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(12.dp)
+            .neonOuterGlow(
+              glowColor = ElectricCyanNeon.copy(alpha = 0.32f),
+              cornerRadius = 999.dp,
+              spread = 2.5.dp,
+              layers = 2,
+            )
+            .testTag("my_match_slot_badge_${entry.id}"),
         ) {
           Text(
             text = "SLOT #${entry.slot_number ?: "-"}",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontWeight = FontWeight.ExtraBold,
+              fontSize = 11.sp,
+            ),
             color = ElectricCyanBright,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
           )
         }
 
+        // Bottom-left Title, Map, Date & Time
+        Column(
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = ticketTitle,
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontWeight = FontWeight.ExtraBold,
+              letterSpacing = 0.3.sp,
+            ),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Map,
+                contentDescription = null,
+                tint = ElectricCyanBright,
+                modifier = Modifier.size(13.dp),
+              )
+              Text(
+                text = mapLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = TextPrimary,
+                maxLines = 1,
+              )
+            }
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = ElectricCyanBright,
+                modifier = Modifier.size(13.dp),
+              )
+              Text(
+                text = scheduleText,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+
+      // 2. Custom Room Credentials Section
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         if (tournament != null) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Key,
+              contentDescription = null,
+              tint = ElectricCyanBright,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "CUSTOM ROOM CREDENTIALS",
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.5.sp,
+              ),
+              color = ElectricCyanBright,
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            RoomCredentialTile(
+              label = "ROOM ID",
+              value = roomIdText ?: "Not Available",
+              isAvailable = roomIdText != null,
+              onCopy = roomIdText?.let { idVal ->
+                {
+                  clipboardManager.setText(AnnotatedString(idVal))
+                  onCopiedFeedback("Room ID copied")
+                }
+              },
+              modifier = Modifier.weight(1f),
+            )
+            RoomCredentialTile(
+              label = "PASSWORD",
+              value = roomPassText ?: "Not Available",
+              isAvailable = roomPassText != null,
+              onCopy = roomPassText?.let { passVal ->
+                {
+                  clipboardManager.setText(AnnotatedString(passVal))
+                  onCopiedFeedback("Room Password copied")
+                }
+              },
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          if (statusTab == MyMatchStatusTab.COMPLETED ||
+            (entry.kills ?: 0) > 0 ||
+            entry.rank != null ||
+            (entry.payout ?: 0.0) > 0.0
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = "Kills: ${entry.kills ?: 0}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+              Text(
+                text = "Rank: ${entry.rank?.let { "#$it" } ?: "-"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+              Text(
+                text = "Payout: ${formatCurrency(entry.payout ?: 0.0)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if ((entry.payout ?: 0.0) > 0.0) ElectricCyanBright else TextMuted,
+              )
+            }
+          }
+        } else {
           Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = EmeraldContainer,
+            shape = RoundedCornerShape(10.dp),
+            color = AmberContainer,
+            border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
           ) {
             Text(
-              text = "${normalizeModeLabel(tournament.mode).uppercase()} • ${tournament.status.uppercase()}",
+              text = "Loading match details... Tap refresh if needed.",
               style = MaterialTheme.typography.labelSmall,
-              color = EmeraldVerified,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              color = AmberWarm,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             )
           }
         }
       }
 
-      Text(
-        text = tournament?.title ?: "Tournament #${entry.tournament_id.take(8)}",
-        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-        color = Color.White,
-      )
-
-      if (tournament != null) {
-        Text(
-          text = "Starts: ${formatIsoTimestamp(tournament.starts_at)} • Prize Pool: ${formatCurrency(tournament.prize_pool)}",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-        )
-
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = PureBlack,
-          border = BorderStroke(1.dp, DeepNeonBlue),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(Icons.Filled.Key, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
-              Column {
-                Text(
-                  text = "ROOM ID: ${tournament.room_id?.takeIf { it.isNotBlank() } ?: "Pending"}",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = ElectricCyanBright,
-                )
-                Text(
-                  text = "PASS: ${tournament.room_password?.takeIf { it.isNotBlank() } ?: "Pending"}",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = Color.White,
-                )
-              }
-            }
-            if (!tournament.room_id.isNullOrBlank()) {
-              IconButton(
-                onClick = {
-                  clipboardManager.setText(
-                    AnnotatedString("Room ID: ${tournament.room_id} | Pass: ${tournament.room_password.orEmpty()}")
-                  )
-                  onCopiedFeedback("Room credentials copied")
-                }
-              ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy room credentials", tint = ElectricCyan)
-              }
-            }
-          }
-        }
-      }
-
+      // 3. Ticket Footer Prompt
+      HorizontalDivider(thickness = 1.dp, color = NeonCardBorder.copy(alpha = 0.35f))
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = "Kills: ${entry.kills ?: 0}",
-          style = MaterialTheme.typography.labelMedium,
+          text = "Tap ticket for Prize Distribution, Rules & Roster",
+          style = MaterialTheme.typography.labelSmall,
           color = TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+          contentDescription = "Open Tournament Details",
+          tint = ElectricCyanBright,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun RoomCredentialTile(
+  label: String,
+  value: String,
+  isAvailable: Boolean,
+  onCopy: (() -> Unit)?,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = RoundedCornerShape(10.dp),
+    color = Color(0xFF040911),
+    border = BorderStroke(
+      width = 1.dp,
+      color = if (isAvailable) ElectricCyanNeon.copy(alpha = 0.48f) else NeonCardBorder.copy(alpha = 0.38f),
+    ),
+    modifier = modifier
+      .heightIn(min = 54.dp)
+      .then(if (onCopy != null) Modifier.clickable(onClick = onCopy) else Modifier),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 11.dp, vertical = 9.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+          ),
+          color = TextMuted,
+          maxLines = 1,
         )
         Text(
-          text = "Rank: ${entry.rank?.let { "#$it" } ?: "-"}",
-          style = MaterialTheme.typography.labelMedium,
-          color = TextSecondary,
+          text = value,
+          style = MaterialTheme.typography.bodySmall.copy(
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (isAvailable) FontWeight.ExtraBold else FontWeight.Medium,
+          ),
+          color = if (isAvailable) ElectricCyanBright else TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
-        Text(
-          text = "Payout: ${formatCurrency(entry.payout ?: 0.0)}",
-          style = MaterialTheme.typography.labelMedium,
-          color = if ((entry.payout ?: 0.0) > 0.0) EmeraldVerified else TextMuted,
+      }
+      if (isAvailable && onCopy != null) {
+        Icon(
+          imageVector = Icons.Filled.ContentCopy,
+          contentDescription = "Copy $label",
+          tint = ElectricCyanBright,
+          modifier = Modifier.size(14.dp),
         )
       }
     }

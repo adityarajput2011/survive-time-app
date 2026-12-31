@@ -1,19 +1,69 @@
 package com.example.data.repository
 
 import com.example.BuildConfig
+import com.example.data.model.AdminAdjustWalletRpcRequest
+import com.example.data.model.AdminModerateWalletRequestMinimalRpcRequest
+import com.example.data.model.AdminModerateWalletRequestRpcRequest
+import com.example.data.model.AdminRemoveLeaderboardRpcRequest
 import com.example.data.model.BannedPhone
 import com.example.data.model.BannedPhoneInsertRequest
+import com.example.data.model.ClearOldTransactionsRpcRequest
+import com.example.data.model.ModeBannerUpsertRequest
+import com.example.data.model.Notice
+import com.example.data.model.NoticeInsertRequest
 import com.example.data.model.Profile
+import com.example.data.model.SendRoomNotificationRequest
+import com.example.data.model.StorageSignRequest
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.data.model.TournamentInsertRequest
+import com.example.data.model.TournamentParticipantUpdateRequest
 import com.example.data.model.TournamentUpdateRequest
 import com.example.data.model.WalletRequest
+import com.example.data.model.WalletRequestStatusOnlyUpdate
 import com.example.data.model.WalletRequestStatusUpdate
+import com.example.data.model.WalletTransactionInsertRequest
 import com.example.data.remote.SupabaseClient
+import com.example.ui.components.sortTournamentsChronologically
+import java.security.MessageDigest
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class RoomSaveResult(
+  val tournament: Tournament,
+  val notificationMessage: String,
+)
+
+enum class EarningsStatus(val label: String) {
+  CREDITED("Credited"),
+  PENDING("Pending"),
+  NO_PRIZE("No Prize"),
+}
+
+data class StagedPlayerResult(
+  val rank: Int = 1,
+  val kills: Int = 0,
+  val earnedAmount: Double = 0.0,
+  val status: EarningsStatus = EarningsStatus.CREDITED,
+)
+
+data class DummyLobbyPlayer(
+  val id: String,
+  val slotNumber: Int,
+  val ign: String,
+  val phone: String = "919999900000",
+  val uid: String,
+)
 
 enum class AdminVerifyMode {
   PIN,
@@ -42,19 +92,27 @@ fun normalizePhone10(raw: String?): String {
   }
 }
 
+/**
+ * Strict Admin Guard: ONLY normalized Indian phone 6203098554 (+916203098554).
+ * Database `role == "admin"` alone is intentionally rejected so no non-authorized phone can enter.
+ */
 fun isAuthorizedAdminProfile(profile: Profile?): Boolean {
   if (profile == null) return false
   val normalizedPhone = normalizePhone10(profile.phone)
-  val isDbAdmin = profile.role?.trim()?.equals("admin", ignoreCase = true) == true
-  return normalizedPhone == ADMIN_PHONE || isDbAdmin
+  return normalizedPhone == ADMIN_PHONE
 }
 
 class AdminStatsRepository(
   private val client: SupabaseClient,
   private val authRepository: AuthRepository,
+  private val firestoreConfigRepository: FirestoreConfigRepository? = null,
 ) {
   companion object {
     const val AUTHORIZED_ADMIN_DIGITS10 = ADMIN_PHONE
+  }
+
+  suspend fun fetchAdminGateMaxAttempts(): Int {
+    return firestoreConfigRepository?.fetchAdminGateConfig()?.maxAttempts ?: 5
   }
 
   /**
@@ -84,31 +142,52 @@ class AdminStatsRepository(
     @Suppress("UNUSED_PARAMETER") subAdminPhones: List<String> = emptyList(),
   ): RepoResult<Profile> {
     val cleanInput = input.trim()
+    val gateConfig = firestoreConfigRepository?.fetchAdminGateConfig()
+    if (gateConfig != null && !gateConfig.enabled) {
+      return RepoResult.Error("Admin panel is currently disabled.")
+    }
+    // Strictly lock authorized admin phone to 6203098554 regardless of remote doc drift
+    val requiredPhone = AUTHORIZED_ADMIN_DIGITS10
+    if (gateConfig != null && gateConfig.normalizedAuthorizedPhone != requiredPhone) {
+      return RepoResult.Error("Admin gate phone mismatch. Access denied.")
+    }
+
     when (mode) {
       AdminVerifyMode.PIN -> {
-        val configuredPin = BuildConfig.ADMIN_PANEL_PIN.trim()
-        if (configuredPin.isBlank() || configuredPin == "UNCONFIGURED") {
-          return RepoResult.Error(
-            "Admin PIN is not configured in Secrets. Use Authorized Phone (+91$AUTHORIZED_ADMIN_DIGITS10) or configure ADMIN_PANEL_PIN."
+        if (gateConfig?.hasPinHash == true) {
+          if (!gateConfig.verifyPin(cleanInput)) {
+            return RepoResult.Error("Incorrect Admin PIN.")
+          }
+        } else {
+          val configuredPin = BuildConfig.ADMIN_PANEL_PIN.trim()
+          if (configuredPin.isBlank() || configuredPin.equals("UNCONFIGURED", ignoreCase = true)) {
+            return RepoResult.Error(
+              "Admin PIN is not configured (optional). Sign in with Authorized Phone (+91$requiredPhone)."
+            )
+          }
+          val matches = MessageDigest.isEqual(
+            cleanInput.toByteArray(Charsets.UTF_8),
+            configuredPin.toByteArray(Charsets.UTF_8),
           )
-        }
-        if (cleanInput != configuredPin) {
-          return RepoResult.Error("Incorrect Admin PIN.")
+          if (!matches) {
+            return RepoResult.Error("Incorrect Admin PIN.")
+          }
         }
       }
       AdminVerifyMode.PHONE -> {
         val digits10 = normalizePhone10(cleanInput)
-        if (digits10.length != 10 || digits10 != AUTHORIZED_ADMIN_DIGITS10) {
-          return RepoResult.Error("Unauthorized mobile number. Authorized Admin Phone is +91$AUTHORIZED_ADMIN_DIGITS10.")
+        if (digits10.length != 10 || digits10 != requiredPhone) {
+          return RepoResult.Error("Unauthorized mobile number. Authorized Admin Phone is +91$requiredPhone.")
         }
       }
     }
 
-    // Verify active Supabase session AND confirm the logged-in Supabase profile is authorized
+    // Verify active Supabase session AND confirm the logged-in Supabase profile phone is strictly 6203098554
     return when (val profileResult = authRepository.refreshCurrentProfile()) {
       is RepoResult.Success -> {
-        if (!isAuthorizedAdminProfile(profileResult.data)) {
-          RepoResult.Error("Access denied: your signed-in account is not an authorized admin.")
+        val profilePhone = normalizePhone10(profileResult.data.phone)
+        if (profilePhone != requiredPhone) {
+          RepoResult.Error("Access denied: your signed-in phone must be +91$requiredPhone.")
         } else {
           RepoResult.Success(profileResult.data)
         }
@@ -145,19 +224,35 @@ class AdminStatsRepository(
           )
         }
 
-        val tournaments = tournamentsRes.body().orEmpty()
-        val slotCounts = tournaments.take(40).map { t ->
-          async {
-            val res = runCatching {
-              client.restApi.getTournamentEntriesCountHead(tournamentIdFilter = "eq.${t.id}")
-            }.getOrNull()
-            if (res != null && res.isSuccessful) {
-              t.id to (client.parseContentRangeTotal(res) ?: 0L)
-            } else {
-              null
+        val tournaments = sortTournamentsChronologically(
+          tournamentsRes.body().orEmpty().filterNot { it.status.trim().equals("archived", ignoreCase = true) }
+        )
+        val targetIds = tournaments.take(40).mapNotNull { t ->
+          t.resolvedId().takeIf { TournamentRepository.isValidUuid(it) }
+        }
+        val slotCounts: Map<String, Long> = if (targetIds.isEmpty()) {
+          emptyMap()
+        } else {
+          val filter = "in.(${targetIds.joinToString(",")})"
+          val primaryBatch = runCatching {
+            client.restApi.getTournamentParticipantsForIds(tournamentIdInFilter = filter)
+          }.getOrNull()
+          val rows = when {
+            primaryBatch != null && primaryBatch.isSuccessful -> primaryBatch.body().orEmpty()
+            else -> {
+              val legacyBatch = runCatching {
+                client.restApi.getTournamentEntriesForIds(tournamentIdInFilter = filter)
+              }.getOrNull()
+              if (legacyBatch != null && legacyBatch.isSuccessful) legacyBatch.body().orEmpty() else emptyList()
             }
           }
-        }.awaitAll().filterNotNull().toMap()
+          val grouped = rows.map { it.tournament_id.trim() }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+            .mapValues { it.value.toLong() }
+          targetIds.associateWith { id -> grouped[id] ?: 0L }
+        }
 
         val exactCount = if (countRes.isSuccessful) client.parseContentRangeTotal(countRes) else null
         val walletRequests = if (walletRes.isSuccessful) walletRes.body().orEmpty() else emptyList()
@@ -210,12 +305,786 @@ class AdminStatsRepository(
     }
   }
 
-  suspend fun deleteTournament(id: String): RepoResult<Unit> {
+  suspend fun deleteTournament(id: String): RepoResult<Boolean> {
     return authRepository.executeAuthenticated {
-      val response = client.restApi.deleteTournament(idFilter = "eq.$id")
+      val tRes = try {
+        client.restApi.getTournamentById(idFilter = "eq.$id")
+      } catch (e: Exception) {
+        return@executeAuthenticated RepoResult.Error(
+          message = e.message ?: "Failed to load tournament details before delete.",
+        )
+      }
+      if (!tRes.isSuccessful) {
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(tRes, "Failed to load tournament details before delete."),
+          isUnauthorized = tRes.code() == 401,
+        )
+      }
+      val tournament = tRes.body()?.firstOrNull()
+        ?: return@executeAuthenticated RepoResult.Error("Tournament not found.")
+
+      val status = tournament.status.trim().lowercase(Locale.US)
+      if (status == "completed" || status == "finished" || status == "ended") {
+        // Soft-delete (archive) completed matches so Postgres ON DELETE CASCADE does not wipe
+        // tournament_participants — every joined player keeps a full snapshot in Match History
+        // with zero refunds issued.
+        val archiveRes = try {
+          client.restApi.updateTournament(
+            idFilter = "eq.$id",
+            body = TournamentUpdateRequest(status = "archived"),
+          )
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Failed to remove completed match from active console: ${e.message ?: "network error"}",
+          )
+        }
+        if (!archiveRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = client.parseErrorMessage(
+              archiveRes,
+              "Failed to archive completed match (check tournaments.status constraints).",
+            ),
+            isUnauthorized = archiveRes.code() == 401,
+          )
+        }
+        return@executeAuthenticated RepoResult.Success(false)
+      }
+
+      val entryFee = tournament.entry_fee
+      if ((status == "upcoming" || status == "live") && entryFee > 0.0) {
+        val participantsRes = try {
+          client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$id")
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = e.message ?: "Failed to load tournament participants for refund.",
+          )
+        }
+        val entries = if (participantsRes.isSuccessful) {
+          participantsRes.body().orEmpty()
+        } else {
+          val pErr = client.parseErrorMessage(participantsRes, "Failed to load participants.")
+          val missingTable = participantsRes.code() == 404 ||
+            pErr.contains("does not exist", ignoreCase = true) ||
+            pErr.contains("schema cache", ignoreCase = true)
+          if (!missingTable) {
+            return@executeAuthenticated RepoResult.Error(
+              message = pErr,
+              isUnauthorized = participantsRes.code() == 401,
+            )
+          }
+          val legacy = try {
+            client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$id")
+          } catch (e: Exception) {
+            return@executeAuthenticated RepoResult.Error(
+              message = e.message ?: "Failed to load tournament entries for refund.",
+            )
+          }
+          if (!legacy.isSuccessful) {
+            return@executeAuthenticated RepoResult.Error(
+              message = client.parseErrorMessage(legacy, "Failed to load tournament entries for refund."),
+              isUnauthorized = legacy.code() == 401,
+            )
+          }
+          legacy.body().orEmpty()
+        }
+
+        val modeLabel = tournament.mode.trim().ifBlank { tournament.title.trim() }.ifBlank { "Match" }
+        val refundTitle = "Match Refund : $modeLabel"
+        val refundTimestamp = tournament.starts_at?.trim()?.takeIf { it.isNotEmpty() }
+        val adminUuid = (authRepository.refreshCurrentProfile() as? RepoResult.Success)
+          ?.data?.id?.trim()?.takeIf { TournamentRepository.isValidUuid(it) }
+
+        for (entry in entries) {
+          val uid = entry.user_id?.trim()
+          if (!uid.isNullOrEmpty() && TournamentRepository.isValidUuid(uid)) {
+            val adjustRes = try {
+              client.restApi.adminAdjustPlayerWallet(
+                AdminAdjustWalletRpcRequest(
+                  p_user_id = uid,
+                  p_direction = "credit",
+                  p_amount = entryFee,
+                  p_count_as_winnings = false,
+                  p_reason = refundTitle,
+                )
+              )
+            } catch (e: Exception) {
+              return@executeAuthenticated RepoResult.Error(
+                message = "Refund failed before delete for player $uid: ${e.message ?: "network error"}",
+              )
+            }
+            if (!adjustRes.isSuccessful) {
+              return@executeAuthenticated RepoResult.Error(
+                message = "Refund failed before delete for player $uid: ${client.parseErrorMessage(adjustRes, "wallet adjustment failed")}",
+                isUnauthorized = adjustRes.code() == 401,
+              )
+            }
+
+            val txRes = try {
+              client.restApi.createWalletTransaction(
+                WalletTransactionInsertRequest(
+                  user_id = uid,
+                  direction = "credit",
+                  type = "refund",
+                  bucket = "deposit",
+                  amount = entryFee,
+                  title = refundTitle,
+                  reason = "Refund for cancelled match: $modeLabel",
+                  description = "Refund of entry fee ₹$entryFee",
+                  tournament_id = id,
+                  mode = tournament.mode,
+                  created_by = adminUuid,
+                  created_at = refundTimestamp,
+                  match_time = refundTimestamp,
+                )
+              )
+            } catch (e: Exception) {
+              return@executeAuthenticated RepoResult.Error(
+                message = "Refund transaction log failed before delete for player $uid: ${e.message ?: "network error"}",
+              )
+            }
+            if (!txRes.isSuccessful) {
+              return@executeAuthenticated RepoResult.Error(
+                message = "Refund transaction log failed before delete for player $uid: ${client.parseErrorMessage(txRes, "wallet transaction failed")}",
+                isUnauthorized = txRes.code() == 401,
+              )
+            }
+          }
+        }
+      }
+
+      val response = try {
+        client.restApi.deleteTournament(idFilter = "eq.$id")
+      } catch (e: Exception) {
+        return@executeAuthenticated RepoResult.Error(
+          message = e.message ?: "Failed to delete tournament.",
+        )
+      }
       if (!response.isSuccessful) {
         return@executeAuthenticated RepoResult.Error(
           message = client.parseErrorMessage(response, "Failed to delete tournament."),
+          isUnauthorized = response.code() == 401,
+        )
+      }
+      RepoResult.Success(true)
+    }
+  }
+
+  suspend fun fetchTournamentPlayers(tournamentId: String): RepoResult<List<TournamentEntry>> {
+    val cleanId = tournamentId.trim()
+    if (!TournamentRepository.isValidUuid(cleanId)) {
+      return RepoResult.Error("Invalid tournament ID.")
+    }
+    return authRepository.executeAuthenticated {
+      val primary = runCatching {
+        client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$cleanId")
+      }.getOrNull()
+      val rawList = if (primary != null && primary.isSuccessful) {
+        primary.body().orEmpty()
+      } else {
+        val legacy = client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$cleanId")
+        if (!legacy.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = client.parseErrorMessage(legacy, "Failed to load tournament players."),
+            isUnauthorized = legacy.code() == 401,
+          )
+        }
+        legacy.body().orEmpty()
+      }
+
+      val userIds = rawList.mapNotNull { it.user_id?.trim() }.filter { it.isNotEmpty() }.distinct()
+      val profilesMap = if (userIds.isNotEmpty()) {
+        runCatching {
+          val profRes = client.restApi.getAllProfiles(limit = 100)
+          if (profRes.isSuccessful) profRes.body().orEmpty().associateBy { it.id } else emptyMap()
+        }.getOrDefault(emptyMap())
+      } else emptyMap()
+
+      val enriched = rawList.map { entry ->
+        val prof = entry.user_id.let { profilesMap[it] }
+        if (prof != null) {
+          entry.copy(
+            phone = entry.phone ?: prof.phone,
+            in_game_name = if (entry.in_game_name?.isNotBlank() == true) entry.in_game_name else (prof.in_game_name ?: prof.email.orEmpty()),
+          )
+        } else {
+          entry
+        }
+      }.sortedBy { it.slot_number ?: 999 }
+      RepoResult.Success(enriched)
+    }
+  }
+
+  suspend fun saveRoomAndNotify(
+    tournamentId: String,
+    roomId: String,
+    roomPassword: String,
+    setLiveNow: Boolean,
+    showPublicly: Boolean,
+    matchTitle: String,
+    realCount: Int,
+  ): RepoResult<RoomSaveResult> {
+    val cleanId = tournamentId.trim()
+    if (!TournamentRepository.isValidUuid(cleanId)) {
+      return RepoResult.Error("Invalid tournament ID.")
+    }
+    return authRepository.executeAuthenticated {
+      val primaryReq = TournamentUpdateRequest(
+        room_id = roomId.trim(),
+        room_password = roomPassword.trim(),
+        status = if (setLiveNow) "live" else null,
+        show_room_publicly = showPublicly,
+      )
+      val res = try {
+        client.restApi.updateTournament(idFilter = "eq.$cleanId", body = primaryReq)
+      } catch (e: Exception) {
+        return@executeAuthenticated RepoResult.Error(
+          message = e.message ?: "Failed to update room credentials.",
+        )
+      }
+
+      val updated = if (res.isSuccessful) {
+        res.body()?.firstOrNull()
+          ?: return@executeAuthenticated RepoResult.Error("Room updated but empty response.")
+      } else {
+        val primaryErr = client.parseErrorMessage(res, "Failed to update room credentials.")
+        val missingShowPubliclyCol = primaryErr.contains("show_room_publicly", ignoreCase = true) && (
+          primaryErr.contains("column", ignoreCase = true) ||
+            primaryErr.contains("schema cache", ignoreCase = true) ||
+            primaryErr.contains("does not exist", ignoreCase = true) ||
+            primaryErr.contains("PGRST204", ignoreCase = true)
+          )
+        if (!missingShowPubliclyCol) {
+          return@executeAuthenticated RepoResult.Error(
+            message = primaryErr,
+            isUnauthorized = res.code() == 401,
+          )
+        }
+
+        val fallbackReq = TournamentUpdateRequest(
+          room_id = roomId.trim(),
+          room_password = roomPassword.trim(),
+          status = if (setLiveNow) "live" else null,
+        )
+        val fallbackRes = try {
+          client.restApi.updateTournament(idFilter = "eq.$cleanId", body = fallbackReq)
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = e.message ?: "Failed to update room credentials.",
+          )
+        }
+        if (!fallbackRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = client.parseErrorMessage(fallbackRes, "Failed to update room credentials."),
+            isUnauthorized = fallbackRes.code() == 401,
+          )
+        }
+        fallbackRes.body()?.firstOrNull()
+          ?: return@executeAuthenticated RepoResult.Error("Room updated but empty response.")
+      }
+
+      // Send Room ID push notification via Firebase (FCM) sender endpoint without failing room save.
+      val notificationMessage = sendRoomPushViaFcmBestEffort(
+        tournamentId = cleanId,
+        matchTitle = matchTitle,
+        roomId = roomId.trim(),
+        roomPassword = roomPassword.trim(),
+      )
+
+      RepoResult.Success(
+        RoomSaveResult(
+          tournament = updated,
+          notificationMessage = notificationMessage,
+        )
+      )
+    }
+  }
+
+  private suspend fun sendRoomPushViaFcmBestEffort(
+    tournamentId: String,
+    matchTitle: String,
+    roomId: String,
+    roomPassword: String,
+  ): String {
+    val senderUrl = BuildConfig.FCM_SENDER_URL.trim()
+    if (senderUrl.isBlank() ||
+      senderUrl.equals("UNCONFIGURED", ignoreCase = true) ||
+      (!senderUrl.startsWith("https://") && !senderUrl.startsWith("http://"))
+    ) {
+      return "Room credentials saved. Push skipped (set FCM_SENDER_URL secret to enable FCM push)."
+    }
+
+    val tokens = try {
+      val participantsRes = client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$tournamentId")
+      val rows = if (participantsRes.isSuccessful) {
+        participantsRes.body().orEmpty()
+      } else {
+        val legacyRes = client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$tournamentId")
+        if (legacyRes.isSuccessful) legacyRes.body().orEmpty() else emptyList()
+      }
+      val userIds = rows.mapNotNull { it.user_id?.trim() }
+        .filter { TournamentRepository.isValidUuid(it) }
+        .distinct()
+      if (userIds.isEmpty()) {
+        return "Room credentials saved. No joined players to notify yet."
+      }
+      val idInFilter = "in.(${userIds.joinToString(",")})"
+      val profRes = client.restApi.getProfilesByIds(idInFilter = idInFilter, select = "id,fcm_token")
+      if (!profRes.isSuccessful) {
+        return "Room credentials saved. Could not read player FCM tokens."
+      }
+      profRes.body().orEmpty()
+        .mapNotNull { it.fcm_token?.trim()?.takeIf(String::isNotEmpty) }
+        .distinct()
+    } catch (_: Exception) {
+      return "Room credentials saved. Could not read player FCM tokens."
+    }
+
+    if (tokens.isEmpty()) {
+      return "Room credentials saved. No FCM device tokens registered yet."
+    }
+
+    return withContext(Dispatchers.IO) {
+      try {
+        val payload = JSONObject().apply {
+          put("tournament_id", tournamentId)
+          put("title", matchTitle)
+          put("room_id", roomId)
+          put("room_password", roomPassword)
+          put("tokens", JSONArray(tokens))
+        }.toString()
+        val request = Request.Builder()
+          .url(senderUrl)
+          .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+          .build()
+        OkHttpClient().newCall(request).execute().use { resp ->
+          if (resp.isSuccessful) {
+            "Room credentials saved & FCM push sent to ${tokens.size} device(s)."
+          } else {
+            "Room credentials saved. FCM push returned HTTP ${resp.code}."
+          }
+        }
+      } catch (_: Exception) {
+        "Room credentials saved. FCM push endpoint unreachable."
+      }
+    }
+  }
+
+  suspend fun saveAllStagedResults(
+    tournament: Tournament,
+    stagedResults: Map<String, StagedPlayerResult>,
+    markCompleted: Boolean,
+  ): RepoResult<Unit> {
+    val cleanId = tournament.resolvedId()
+    if (!TournamentRepository.isValidUuid(cleanId)) {
+      return RepoResult.Error("Invalid tournament ID.")
+    }
+    if (stagedResults.isEmpty() && !markCompleted) {
+      return RepoResult.Error("No staged results to save.")
+    }
+    return authRepository.executeAuthenticated {
+      val adminUuid = (authRepository.refreshCurrentProfile() as? RepoResult.Success)
+        ?.data?.id?.trim()?.takeIf { TournamentRepository.isValidUuid(it) }
+      val matchStartIso = tournament.starts_at?.trim()?.takeIf { it.isNotEmpty() }
+      for ((userId, result) in stagedResults) {
+        val cleanUserId = userId.trim()
+        if (cleanUserId.isEmpty()) continue
+
+        val participantUpdate = TournamentParticipantUpdateRequest(
+          kills = result.kills,
+          rank = result.rank,
+          payout = result.earnedAmount,
+        )
+        val pRes = try {
+          client.restApi.updateTournamentParticipant(
+            tournamentIdFilter = "eq.$cleanId",
+            userIdFilter = "eq.$cleanUserId",
+            body = participantUpdate,
+          )
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Failed to save participant result for $cleanUserId: ${e.message ?: "network error"}",
+          )
+        }
+        if (!pRes.isSuccessful) {
+          val pErr = client.parseErrorMessage(pRes, "Failed to update participant result.")
+          val missingTable = pRes.code() == 404 ||
+            pErr.contains("does not exist", ignoreCase = true) ||
+            pErr.contains("schema cache", ignoreCase = true)
+          if (!missingTable) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Failed to save participant result for $cleanUserId: $pErr",
+              isUnauthorized = pRes.code() == 401,
+            )
+          }
+          val legacyRes = try {
+            client.restApi.updateTournamentEntry(
+              tournamentIdFilter = "eq.$cleanId",
+              userIdFilter = "eq.$cleanUserId",
+              body = participantUpdate,
+            )
+          } catch (e: Exception) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Failed to save entry result for $cleanUserId: ${e.message ?: "network error"}",
+            )
+          }
+          if (!legacyRes.isSuccessful) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Failed to save entry result for $cleanUserId: ${client.parseErrorMessage(legacyRes, "entry update failed")}",
+              isUnauthorized = legacyRes.code() == 401,
+            )
+          }
+        }
+
+        if (result.status == EarningsStatus.CREDITED && result.earnedAmount > 0.0) {
+          val walletRes = try {
+            client.restApi.adminAdjustPlayerWallet(
+              AdminAdjustWalletRpcRequest(
+                p_user_id = cleanUserId,
+                p_direction = "credit",
+                p_amount = result.earnedAmount,
+                p_count_as_winnings = true,
+                p_reason = "Match Prize: ${tournament.title} (Rank #${result.rank}, ${result.kills} kills)",
+              )
+            )
+          } catch (e: Exception) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Failed to credit winnings for $cleanUserId: ${e.message ?: "network error"}",
+            )
+          }
+          if (!walletRes.isSuccessful) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Failed to credit winnings for $cleanUserId: ${client.parseErrorMessage(walletRes, "wallet payout failed")}",
+              isUnauthorized = walletRes.code() == 401,
+            )
+          }
+
+          val txRes = try {
+            client.restApi.createWalletTransaction(
+              WalletTransactionInsertRequest(
+                user_id = cleanUserId,
+                direction = "credit",
+                type = "winning",
+                bucket = "winnings",
+                amount = result.earnedAmount,
+                balance_after = null,
+                title = "Tournament Prize • ${tournament.title}",
+                reason = "Rank #${result.rank} • ${result.kills} kills",
+                description = "Settlement payout for ${tournament.title}",
+                tournament_id = cleanId,
+                mode = tournament.mode,
+                created_by = adminUuid,
+                match_time = matchStartIso,
+              )
+            )
+          } catch (e: Exception) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Payout credited, but failed to log transaction for $cleanUserId: ${e.message ?: "network error"}",
+            )
+          }
+          if (!txRes.isSuccessful) {
+            return@executeAuthenticated RepoResult.Error(
+              message = "Payout credited, but failed to log transaction for $cleanUserId: ${client.parseErrorMessage(txRes, "wallet transaction failed")}",
+              isUnauthorized = txRes.code() == 401,
+            )
+          }
+        }
+      }
+
+      if (markCompleted) {
+        val statusRes = try {
+          client.restApi.updateTournament(
+            idFilter = "eq.$cleanId",
+            body = TournamentUpdateRequest(status = "completed"),
+          )
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Failed to mark match completed: ${e.message ?: "network error"}",
+          )
+        }
+        if (!statusRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Failed to mark match completed: ${client.parseErrorMessage(statusRes, "status update failed")}",
+            isUnauthorized = statusRes.code() == 401,
+          )
+        }
+
+        val noticeRes = try {
+          client.restApi.createNotice(
+            NoticeInsertRequest(
+              title = "Match Completed • ${tournament.title}",
+              message = "Results declared! Match is now moved to Match History.",
+              active = true,
+            )
+          )
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Match completed, but failed to publish notice: ${e.message ?: "network error"}",
+          )
+        }
+        if (!noticeRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Match completed, but failed to publish notice: ${client.parseErrorMessage(noticeRes, "notice creation failed")}",
+            isUnauthorized = noticeRes.code() == 401,
+          )
+        }
+      }
+
+      RepoResult.Success(Unit)
+    }
+  }
+
+  suspend fun updateWalletRequestStatus(
+    id: String,
+    status: String,
+    adminNote: String? = null,
+  ): RepoResult<WalletRequest> {
+    // Enforce authorized admin guard (6203098554 ONLY) before any moderation mutation
+    val profileCheck = authRepository.refreshCurrentProfile()
+    if (profileCheck !is RepoResult.Success || !isAuthorizedAdminProfile(profileCheck.data)) {
+      return RepoResult.Error("Access denied: authorized admin +91$AUTHORIZED_ADMIN_DIGITS10 required.")
+    }
+
+    val normalizedStatus = status.trim().lowercase()
+    if (normalizedStatus != "approved" && normalizedStatus != "rejected") {
+      return RepoResult.Error("Status must be approved or rejected.")
+    }
+
+    return authRepository.executeAuthenticated {
+      val cleanNote = adminNote?.trim()?.ifBlank { null }
+
+      // Primary path: atomic SECURITY DEFINER RPC (strictly enforces 6203098554,
+      // prevents double-approval, updates wallet_balance + ledger atomically).
+      val rpcRes = if (cleanNote != null) {
+        client.restApi.adminModerateWalletRequest(
+          AdminModerateWalletRequestRpcRequest(
+            p_request_id = id,
+            p_status = normalizedStatus,
+            p_admin_note = cleanNote,
+          )
+        )
+      } else {
+        client.restApi.adminModerateWalletRequestMinimal(
+          AdminModerateWalletRequestMinimalRpcRequest(
+            p_request_id = id,
+            p_status = normalizedStatus,
+          )
+        )
+      }
+      if (rpcRes.isSuccessful) {
+        val updated = rpcRes.body()
+        if (updated != null) return@executeAuthenticated RepoResult.Success(updated)
+      }
+
+      val firstRpcErr = if (!rpcRes.isSuccessful) {
+        client.parseRawRpcError(rpcRes, "admin_moderate_wallet_request failed")
+      } else {
+        null
+      }
+
+      // If 2-arg or 3-arg overload wasn't found, try the alternate signature before falling back to PATCH
+      val tryAltRpc = firstRpcErr != null && (
+        firstRpcErr.httpStatus == 404 ||
+          firstRpcErr.message.contains("Could not find the function", ignoreCase = true) ||
+          (cleanNote != null && firstRpcErr.message.contains("admin_note", ignoreCase = true))
+        )
+      val altRpcRes = if (tryAltRpc) {
+        if (cleanNote != null) {
+          client.restApi.adminModerateWalletRequestMinimal(
+            AdminModerateWalletRequestMinimalRpcRequest(
+              p_request_id = id,
+              p_status = normalizedStatus,
+            )
+          )
+        } else {
+          client.restApi.adminModerateWalletRequest(
+            AdminModerateWalletRequestRpcRequest(
+              p_request_id = id,
+              p_status = normalizedStatus,
+              p_admin_note = null,
+            )
+          )
+        }
+      } else {
+        null
+      }
+      if (altRpcRes != null && altRpcRes.isSuccessful) {
+        val updated = altRpcRes.body()
+        if (updated != null) return@executeAuthenticated RepoResult.Success(updated)
+      }
+
+      val altRpcErr = if (altRpcRes != null && !altRpcRes.isSuccessful) {
+        client.parseRawRpcError(altRpcRes, "admin_moderate_wallet_request failed")
+      } else {
+        null
+      }
+      val effectiveRpcRes = altRpcRes ?: rpcRes
+      val effectiveRpcErr = altRpcErr ?: firstRpcErr
+      val rpcErrorMessage = effectiveRpcErr?.message.orEmpty()
+      val rpcRawBlock = if (effectiveRpcErr != null) {
+        "admin_moderate_wallet_request failed:\n${effectiveRpcErr.formatted}"
+      } else {
+        "admin_moderate_wallet_request failed:\nHTTP ${effectiveRpcRes.code()}\nerror.code: empty_body\nerror.message: RPC returned empty body\nerror.details: null"
+      }
+
+      val rpcMissing = effectiveRpcRes.code() == 404 ||
+        rpcErrorMessage.contains("Could not find the function", ignoreCase = true)
+      val rpcMissingAdminNote = rpcErrorMessage.contains("admin_note", ignoreCase = true) &&
+        (rpcErrorMessage.contains("schema cache", ignoreCase = true) || rpcErrorMessage.contains("does not exist", ignoreCase = true))
+
+      if (!rpcMissing && !rpcMissingAdminNote) {
+        return@executeAuthenticated RepoResult.Error(
+          message = rpcRawBlock,
+          isUnauthorized = effectiveRpcRes.code() == 401,
+        )
+      }
+
+      // Safe fallback ONLY when the atomic RPC is missing or lacks admin_note:
+      // Always request select=* + Prefer: return=representation (never .single() crash on 0 rows).
+      val initialPatch = if (cleanNote == null || rpcMissingAdminNote) {
+        client.restApi.updateWalletRequestStatusOnly(
+          idFilter = "eq.$id",
+          select = "*",
+          body = WalletRequestStatusOnlyUpdate(status = normalizedStatus),
+        )
+      } else {
+        client.restApi.updateWalletRequestStatus(
+          idFilter = "eq.$id",
+          select = "*",
+          body = WalletRequestStatusUpdate(status = normalizedStatus, admin_note = cleanNote),
+        )
+      }
+
+      var initialPatchErr: String? = null
+      val finalPatch = if (!initialPatch.isSuccessful && cleanNote != null && !rpcMissingAdminNote) {
+        val parsedInitial = client.parseRawRpcError(initialPatch, "Failed to update wallet request.")
+        if (parsedInitial.message.contains("admin_note", ignoreCase = true)) {
+          client.restApi.updateWalletRequestStatusOnly(
+            idFilter = "eq.$id",
+            select = "*",
+            body = WalletRequestStatusOnlyUpdate(status = normalizedStatus),
+          )
+        } else {
+          initialPatchErr = parsedInitial.formatted
+          initialPatch
+        }
+      } else {
+        initialPatch
+      }
+
+      if (!finalPatch.isSuccessful) {
+        val patchErrText = initialPatchErr
+          ?: client.parseRawRpcError(finalPatch, "Failed to update wallet request.").formatted
+        return@executeAuthenticated RepoResult.Error(
+          message = "$rpcRawBlock\n\nFallback PATCH failed:\n$patchErrText",
+          isUnauthorized = finalPatch.code() == 401,
+        )
+      }
+
+      val updated = finalPatch.body()?.firstOrNull()
+      if (updated == null) {
+        // 0 rows updated (PostgREST HTTP 200 with []). Diagnose whether ID didn't match or RLS filtered it out.
+        val existingRow = runCatching {
+          client.restApi.getWalletRequestById(idFilter = "eq.$id", select = "*")
+        }.getOrNull()?.body()?.firstOrNull()
+
+        val diagnostic = if (existingRow == null) {
+          "0 rows updated for request '$id'. Row ID did not match any visible record (deleted, stale ID, or blocked by SELECT RLS)."
+        } else {
+          "0 rows updated for request '$id' (exists with status '${existingRow.status}'). Supabase RLS filtered out UPDATE for this session."
+        }
+        return@executeAuthenticated RepoResult.Error("$rpcRawBlock\n\nFallback PATCH diagnostic:\n$diagnostic")
+      }
+
+      // Ensure approved requests never silently skip wallet crediting when RPC was missing
+      if (normalizedStatus == "approved") {
+        val isDeposit = updated.type.equals("deposit", ignoreCase = true)
+        val adjustRes = client.restApi.adminAdjustPlayerWallet(
+          AdminAdjustWalletRpcRequest(
+            p_user_id = updated.user_id,
+            p_direction = if (isDeposit) "credit" else "debit",
+            p_amount = updated.amount,
+            p_count_as_winnings = !isDeposit,
+            p_reason = cleanNote ?: if (isDeposit) "UPI Deposit Approved" else "Withdrawal Approved",
+          )
+        )
+        if (!adjustRes.isSuccessful) {
+          val adjustErr = client.parseRawRpcError(adjustRes, "admin_adjust_player_wallet failed")
+          // Roll back status so a deposit/withdrawal is never left approved without updating wallet balance
+          runCatching {
+            client.restApi.updateWalletRequestStatusOnly(
+              idFilter = "eq.$id",
+              body = WalletRequestStatusOnlyUpdate(status = "pending"),
+            )
+          }
+          return@executeAuthenticated RepoResult.Error(
+            message = "$rpcRawBlock\n\nadmin_adjust_player_wallet failed (reverted to pending):\n${adjustErr.formatted}",
+            isUnauthorized = adjustRes.code() == 401,
+          )
+        }
+      }
+      RepoResult.Success(updated)
+    }
+  }
+
+  suspend fun adjustPlayerWallet(
+    userId: String,
+    isCredit: Boolean,
+    amount: Double,
+    countAsWinnings: Boolean,
+    reason: String?,
+  ): RepoResult<Profile> {
+    if (amount <= 0.0) return RepoResult.Error("Amount must be greater than ₹0.")
+    return authRepository.executeAuthenticated {
+      val response = client.restApi.adminAdjustPlayerWallet(
+        AdminAdjustWalletRpcRequest(
+          p_user_id = userId,
+          p_direction = if (isCredit) "credit" else "debit",
+          p_amount = amount,
+          p_count_as_winnings = countAsWinnings,
+          p_reason = reason?.trim()?.ifBlank { null },
+        )
+      )
+      if (!response.isSuccessful) {
+        val fallback = if (response.code() == 404) {
+          "Wallet RPC missing. Run supabase/admin_rls_and_rpcs.sql in Supabase SQL Editor."
+        } else {
+          "Failed to update player wallet."
+        }
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(response, fallback),
+          isUnauthorized = response.code() == 401,
+        )
+      }
+      val updated = response.body()
+        ?: return@executeAuthenticated RepoResult.Error("Wallet updated but empty profile returned.")
+      RepoResult.Success(updated)
+    }
+  }
+
+  suspend fun sendPlayerPasswordReset(email: String?): RepoResult<String> {
+    val cleanEmail = email?.trim().orEmpty()
+    if (!cleanEmail.contains("@")) {
+      return RepoResult.Error("Player has no valid registered email address.")
+    }
+    return authRepository.recoverPassword(cleanEmail)
+  }
+
+  suspend fun removePlayerFromLeaderboard(player: Profile): RepoResult<Unit> {
+    if (normalizePhone10(player.phone) == AUTHORIZED_ADMIN_DIGITS10) {
+      return RepoResult.Error("Primary admin +91$AUTHORIZED_ADMIN_DIGITS10 is exempt.")
+    }
+    return authRepository.executeAuthenticated {
+      val response = client.restApi.adminRemoveFromLeaderboard(
+        AdminRemoveLeaderboardRpcRequest(p_user_id = player.id)
+      )
+      if (!response.isSuccessful) {
+        val fallback = if (response.code() == 404) {
+          "Leaderboard removal RPC missing. Run supabase/admin_rls_and_rpcs.sql."
+        } else {
+          "Unable to remove player from leaderboard."
+        }
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(response, fallback),
           isUnauthorized = response.code() == 401,
         )
       }
@@ -223,27 +1092,46 @@ class AdminStatsRepository(
     }
   }
 
-  suspend fun fetchTournamentPlayers(tournamentId: String): RepoResult<List<TournamentEntry>> {
-    return authRepository.executeRestCall("Failed to load tournament players.") {
-      client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$tournamentId")
-    }
-  }
-
-  suspend fun updateWalletRequestStatus(id: String, status: String): RepoResult<WalletRequest> {
+  suspend fun clearOldTransactions(days: Int = 30): RepoResult<Int> {
     return authRepository.executeAuthenticated {
-      val response = client.restApi.updateWalletRequestStatus(
-        idFilter = "eq.$id",
-        body = WalletRequestStatusUpdate(status = status),
+      val response = client.restApi.adminClearOldTransactions(
+        ClearOldTransactionsRpcRequest(p_days = days.coerceAtLeast(7))
       )
       if (!response.isSuccessful) {
+        val fallback = if (response.code() == 404) {
+          "Cleanup RPC missing. Run supabase/admin_rls_and_rpcs.sql."
+        } else {
+          "Failed to clear old transactions."
+        }
         return@executeAuthenticated RepoResult.Error(
-          message = client.parseErrorMessage(response, "Failed to update wallet request."),
+          message = client.parseErrorMessage(response, fallback),
           isUnauthorized = response.code() == 401,
         )
       }
-      val updated = response.body()?.firstOrNull()
-        ?: return@executeAuthenticated RepoResult.Error("Wallet status update returned empty response.")
-      RepoResult.Success(updated)
+      RepoResult.Success(response.body() ?: 0)
+    }
+  }
+
+  suspend fun publishNotice(title: String?, message: String): RepoResult<Notice> {
+    val cleanMsg = message.trim()
+    if (cleanMsg.isEmpty()) return RepoResult.Error("Enter an announcement message.")
+    return authRepository.executeAuthenticated {
+      val response = client.restApi.createNotice(
+        NoticeInsertRequest(
+          title = title?.trim()?.ifBlank { "Notice" },
+          message = cleanMsg,
+          active = true,
+        )
+      )
+      if (!response.isSuccessful) {
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(response, "Unable to publish notice to Supabase."),
+          isUnauthorized = response.code() == 401,
+        )
+      }
+      val created = response.body()?.firstOrNull()
+        ?: return@executeAuthenticated RepoResult.Error("Notice published but no record returned.")
+      RepoResult.Success(created)
     }
   }
 
@@ -251,6 +1139,9 @@ class AdminStatsRepository(
     val digits10 = authRepository.normalizeIndianDigits10(phone)
     if (digits10.length != 10) {
       return RepoResult.Error("Enter a valid 10-digit Indian phone number to ban.")
+    }
+    if (digits10 == AUTHORIZED_ADMIN_DIGITS10) {
+      return RepoResult.Error("Primary admin +91$AUTHORIZED_ADMIN_DIGITS10 is exempt and cannot be banned.")
     }
     return authRepository.executeAuthenticated {
       val response = client.restApi.addBannedPhone(
@@ -283,4 +1174,126 @@ class AdminStatsRepository(
       RepoResult.Success(Unit)
     }
   }
+
+  suspend fun fetchModeBanners(): RepoResult<Map<String, String>> {
+    return authRepository.executeAuthenticated {
+      val response = runCatching { client.restApi.getModeBanners() }.getOrNull()
+        ?: return@executeAuthenticated RepoResult.Success(emptyMap())
+      if (!response.isSuccessful) {
+        return@executeAuthenticated RepoResult.Success(emptyMap())
+      }
+      val urls = response.body().orEmpty()
+        .filter { it.mode_key.isNotBlank() && it.banner_url.isNotBlank() }
+        .associate { it.mode_key.trim().lowercase() to it.banner_url.trim() }
+      RepoResult.Success(urls)
+    }
+  }
+
+  suspend fun uploadModeBanner(
+    modeKey: String,
+    bytes: ByteArray,
+    mimeType: String,
+    extension: String,
+  ): RepoResult<String> {
+    val cleanModeKey = modeKey.trim().lowercase()
+      .filter { it.isLetterOrDigit() || it == '_' }
+    if (cleanModeKey.isBlank()) {
+      return RepoResult.Error("Invalid mode banner key.")
+    }
+    val normalizedMime = mimeType.trim().lowercase()
+    if (!normalizedMime.startsWith("image/")) {
+      return RepoResult.Error("Only image files are supported for mode banners.")
+    }
+    if (bytes.isEmpty()) {
+      return RepoResult.Error("Selected image file is empty.")
+    }
+    if (bytes.size > MAX_BANNER_BYTES) {
+      return RepoResult.Error("Image exceeds the 5 MB size limit.")
+    }
+
+    val safeExt = extension.lowercase().trimStart('.')
+      .takeIf { it in ALLOWED_BANNER_EXTENSIONS }
+      ?: when (normalizedMime) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        else -> "jpg"
+      }
+    val objectPath = "$cleanModeKey/banner.$safeExt"
+
+    return authRepository.executeAuthenticated {
+      val mediaType = normalizedMime.toMediaTypeOrNull()
+      val requestBody = bytes.toRequestBody(mediaType)
+      val uploadResponse = client.storageApi.uploadModeBanner(
+        path = objectPath,
+        contentType = normalizedMime,
+        upsert = "true",
+        body = requestBody,
+      )
+      if (!uploadResponse.isSuccessful) {
+        val fallback = if (uploadResponse.code() == 404) {
+          "Storage bucket 'banners' missing. Run supabase/mode_banners_storage.sql in Supabase SQL Editor."
+        } else {
+          "Failed to upload banner image."
+        }
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(uploadResponse, fallback),
+          isUnauthorized = uploadResponse.code() == 401,
+        )
+      }
+
+      val cacheBuster = System.currentTimeMillis()
+      val rawPublicUrl = client.storagePublicUrl(bucket = "banners", objectPath = objectPath)
+      val finalBannerUrl = if (client.isUrlPubliclyReadable(rawPublicUrl)) {
+        client.storagePublicUrl(
+          bucket = "banners",
+          objectPath = objectPath,
+          cacheBuster = cacheBuster,
+        )
+      } else {
+        val signResponse = runCatching {
+          client.storageApi.createSignedBannerUrl(
+            path = objectPath,
+            body = StorageSignRequest(expiresIn = 31536000),
+          )
+        }.getOrNull()
+        val signedPath = if (signResponse != null && signResponse.isSuccessful) {
+          signResponse.body()?.signedURL?.takeIf { it.isNotBlank() }
+        } else {
+          null
+        }
+        if (signedPath != null) {
+          val resolved = client.resolveSignedStorageUrl(signedPath)
+          val sep = if (resolved.contains("?")) "&" else "?"
+          "$resolved${sep}v=$cacheBuster"
+        } else {
+          client.storagePublicUrl(
+            bucket = "banners",
+            objectPath = objectPath,
+            cacheBuster = cacheBuster,
+          )
+        }
+      }
+
+      // Persist URL to mode_banners table when available (non-fatal if SQL table isn't applied yet)
+      val upsertResponse = runCatching {
+        client.restApi.upsertModeBanner(
+          body = ModeBannerUpsertRequest(
+            mode_key = cleanModeKey,
+            banner_url = finalBannerUrl,
+          )
+        )
+      }.getOrNull()
+      if (upsertResponse != null && !upsertResponse.isSuccessful && upsertResponse.code() != 404) {
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(upsertResponse, "Uploaded image but failed to save banner URL."),
+          isUnauthorized = upsertResponse.code() == 401,
+        )
+      }
+      RepoResult.Success(finalBannerUrl)
+    }
+  }
 }
+
+private const val MAX_BANNER_BYTES = 5 * 1024 * 1024
+private val ALLOWED_BANNER_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")

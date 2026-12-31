@@ -1,0 +1,396 @@
+-- ============================================================================
+-- Survive Time — Atomic Tournament Join, Participants & Wallet Transactions
+-- Run in Supabase SQL Editor. Idempotent & safe to re-run.
+-- ============================================================================
+
+-- 1. Canonical tournament_participants table (source of truth for slots & rosters)
+create table if not exists public.tournament_participants (
+  id uuid primary key default gen_random_uuid(),
+  tournament_id uuid not null references public.tournaments(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  slot_number integer,
+  kills integer not null default 0,
+  rank integer,
+  payout numeric(12,2) not null default 0,
+  in_game_name text,
+  free_fire_uid text,
+  created_at timestamptz not null default now(),
+  unique (tournament_id, user_id)
+);
+
+alter table public.tournament_participants
+  add column if not exists slot_number integer,
+  add column if not exists kills integer not null default 0,
+  add column if not exists rank integer,
+  add column if not exists payout numeric(12,2) not null default 0,
+  add column if not exists in_game_name text,
+  add column if not exists free_fire_uid text,
+  add column if not exists created_at timestamptz not null default now();
+
+create index if not exists idx_tournament_participants_tid
+  on public.tournament_participants (tournament_id);
+create index if not exists idx_tournament_participants_uid
+  on public.tournament_participants (user_id);
+
+alter table public.tournament_participants enable row level security;
+grant select on public.tournament_participants to authenticated;
+
+drop policy if exists "tournament_participants_select_authenticated" on public.tournament_participants;
+create policy "tournament_participants_select_authenticated"
+  on public.tournament_participants for select
+  to authenticated
+  using (true);
+
+-- Backfill existing rows from legacy tournament_entries if that table exists
+do $$
+begin
+  if to_regclass('public.tournament_entries') is not null then
+    insert into public.tournament_participants (
+      id, tournament_id, user_id, slot_number, kills, rank, payout, created_at
+    )
+    select
+      te.id, te.tournament_id, te.user_id, te.slot_number,
+      coalesce(te.kills, 0), te.rank, coalesce(te.payout, 0), coalesce(te.created_at, now())
+    from public.tournament_entries te
+    on conflict (tournament_id, user_id) do nothing;
+  end if;
+end $$;
+
+-- 2. Canonical wallet_transactions table (source of truth for Wallet Transaction History)
+create table if not exists public.wallet_transactions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  direction text not null default 'debit' check (direction in ('credit', 'debit')),
+  type text not null default 'debit',
+  bucket text not null default 'deposit',
+  amount numeric(12,2) not null check (amount >= 0),
+  balance_after numeric(12,2),
+  title text,
+  subtitle text,
+  reason text,
+  description text,
+  tournament_id uuid references public.tournaments(id) on delete set null,
+  mode text,
+  match_time timestamptz,
+  created_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+alter table public.wallet_transactions
+  add column if not exists direction text default 'debit',
+  add column if not exists type text default 'debit',
+  add column if not exists bucket text default 'deposit',
+  add column if not exists balance_after numeric(12,2),
+  add column if not exists title text,
+  add column if not exists subtitle text,
+  add column if not exists reason text,
+  add column if not exists description text,
+  add column if not exists tournament_id uuid references public.tournaments(id) on delete set null,
+  add column if not exists mode text,
+  add column if not exists match_time timestamptz,
+  add column if not exists created_by uuid references public.profiles(id),
+  add column if not exists created_at timestamptz not null default now();
+
+create index if not exists idx_wallet_transactions_uid_created
+  on public.wallet_transactions (user_id, created_at desc);
+
+alter table public.wallet_transactions enable row level security;
+grant select on public.wallet_transactions to authenticated;
+
+drop policy if exists "wallet_transactions_select_self_or_admin" on public.wallet_transactions;
+create policy "wallet_transactions_select_self_or_admin"
+  on public.wallet_transactions for select
+  to authenticated
+  using (user_id = auth.uid() or public.is_authorized_admin());
+
+-- Keep legacy wallet_ledger readable if still queried
+create table if not exists public.wallet_ledger (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  direction text not null check (direction in ('credit', 'debit')),
+  bucket text not null default 'deposit' check (bucket in ('deposit', 'winnings', 'adjustment')),
+  amount numeric(12,2) not null check (amount >= 0),
+  balance_after numeric(12,2) not null,
+  reason text,
+  created_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+alter table public.wallet_ledger
+  drop constraint if exists wallet_ledger_amount_check;
+alter table public.wallet_ledger
+  add constraint wallet_ledger_amount_check check (amount >= 0);
+
+alter table public.wallet_ledger enable row level security;
+grant select on public.wallet_ledger to authenticated;
+
+drop policy if exists "wallet_ledger_select_self_or_admin" on public.wallet_ledger;
+create policy "wallet_ledger_select_self_or_admin"
+  on public.wallet_ledger for select
+  to authenticated
+  using (user_id = auth.uid() or public.is_authorized_admin());
+
+-- 3. Atomic RPC: Validate -> Lock -> Enforce SLOT FULL -> Deduct Fee -> Insert tournament_participants & wallet_transactions
+create or replace function public.join_tournament_atomic(
+  p_tournament_id uuid,
+  p_desired_slot integer default null
+)
+returns public.tournament_participants
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_tournament public.tournaments;
+  v_profile public.profiles;
+  v_participant public.tournament_participants;
+  v_fee numeric(12,2);
+  v_filled_count integer;
+  v_slot integer;
+  v_new_total numeric(12,2);
+  v_new_deposit numeric(12,2);
+  v_new_winning numeric(12,2);
+  v_from_deposit numeric(12,2);
+  v_from_winning numeric(12,2);
+  v_mode_label text;
+  v_tx_title text;
+  v_match_start timestamptz;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required to join a tournament.';
+  end if;
+
+  if p_tournament_id is null then
+    raise exception 'Tournament ID is required.';
+  end if;
+
+  select * into v_tournament
+  from public.tournaments
+  where id = p_tournament_id
+  for update;
+
+  if not found then
+    raise exception 'Tournament not found.';
+  end if;
+
+  if lower(coalesce(v_tournament.status, 'upcoming')) in ('completed', 'finished', 'ended', 'cancelled') then
+    raise exception 'This tournament is no longer open for entry.';
+  end if;
+
+  select * into v_participant
+  from public.tournament_participants
+  where tournament_id = p_tournament_id
+    and user_id = v_uid
+  limit 1;
+
+  if found then
+    raise exception 'You have already joined this tournament (Slot #%).', coalesce(v_participant.slot_number, 1);
+  end if;
+
+  select count(*)::integer into v_filled_count
+  from public.tournament_participants
+  where tournament_id = p_tournament_id;
+
+  if coalesce(v_tournament.max_slots, 0) > 0 and v_filled_count >= v_tournament.max_slots then
+    raise exception 'SLOT FULL (% / % slots joined).', v_filled_count, v_tournament.max_slots;
+  end if;
+
+  if p_desired_slot is not null and p_desired_slot >= 1 and (coalesce(v_tournament.max_slots, 0) <= 0 or p_desired_slot <= v_tournament.max_slots) then
+    if not exists (
+      select 1 from public.tournament_participants
+      where tournament_id = p_tournament_id and slot_number = p_desired_slot
+    ) then
+      v_slot := p_desired_slot;
+    end if;
+  end if;
+
+  if v_slot is null then
+    select s into v_slot
+    from generate_series(1, greatest(coalesce(v_tournament.max_slots, v_filled_count + 1), 1)) as s
+    where not exists (
+      select 1 from public.tournament_participants tp
+      where tp.tournament_id = p_tournament_id and tp.slot_number = s
+    )
+    order by s asc
+    limit 1;
+  end if;
+
+  if v_slot is null then
+    v_slot := v_filled_count + 1;
+  end if;
+
+  select * into v_profile
+  from public.profiles
+  where id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Player profile not found. Complete your profile first.';
+  end if;
+
+  if coalesce(v_profile.is_banned, false) then
+    raise exception 'Your account is restricted from joining tournaments.';
+  end if;
+
+  v_fee := greatest(0, coalesce(v_tournament.entry_fee, 0));
+
+  if coalesce(v_profile.wallet_balance, 0) < v_fee then
+    raise exception 'Insufficient wallet balance. Available: ₹%, Entry Fee: ₹%.',
+      round(coalesce(v_profile.wallet_balance, 0), 2), round(v_fee, 2);
+  end if;
+
+  v_new_total := greatest(0, coalesce(v_profile.wallet_balance, 0) - v_fee);
+  v_from_deposit := least(coalesce(v_profile.deposit_balance, 0), v_fee);
+  v_from_winning := greatest(0, v_fee - v_from_deposit);
+  v_new_deposit := greatest(0, coalesce(v_profile.deposit_balance, 0) - v_from_deposit);
+  v_new_winning := greatest(0, coalesce(v_profile.winning_balance, 0) - v_from_winning);
+
+  if v_fee > 0 then
+    update public.profiles
+    set wallet_balance = v_new_total,
+        deposit_balance = v_new_deposit,
+        winning_balance = v_new_winning
+    where id = v_uid;
+  end if;
+
+  v_mode_label := upper(
+    regexp_replace(
+      coalesce(nullif(trim(replace(replace(v_tournament.mode, '_', ' '), '-', ' ')), ''), 'SURVIVAL'),
+      '\s+', ' ', 'g'
+    )
+  );
+  v_tx_title := 'Joined match : ' || v_mode_label;
+  v_match_start := coalesce(v_tournament.starts_at, v_tournament.created_at, now());
+
+  insert into public.wallet_transactions (
+    user_id,
+    direction,
+    type,
+    bucket,
+    amount,
+    balance_after,
+    title,
+    reason,
+    description,
+    tournament_id,
+    mode,
+    match_time,
+    created_by
+  ) values (
+    v_uid,
+    'debit',
+    'debit',
+    case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end,
+    v_fee,
+    v_new_total,
+    v_tx_title,
+    v_tx_title,
+    v_tx_title,
+    p_tournament_id,
+    v_mode_label,
+    v_match_start,
+    v_uid
+  );
+
+  begin
+    insert into public.wallet_ledger (
+      user_id, direction, bucket, amount, balance_after, reason, created_by
+    ) values (
+      v_uid,
+      'debit',
+      case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end,
+      v_fee,
+      v_new_total,
+      v_tx_title,
+      v_uid
+    );
+  exception when undefined_table then
+    null;
+  end;
+
+  insert into public.tournament_participants (
+    tournament_id,
+    user_id,
+    slot_number,
+    in_game_name,
+    free_fire_uid
+  ) values (
+    p_tournament_id,
+    v_uid,
+    v_slot,
+    v_profile.in_game_name,
+    v_profile.free_fire_uid
+  )
+  returning * into v_participant;
+
+  begin
+    if to_regclass('public.tournament_entries') is not null then
+      insert into public.tournament_entries (tournament_id, user_id, slot_number)
+      values (p_tournament_id, v_uid, v_slot)
+      on conflict do nothing;
+    end if;
+  exception when undefined_table then
+    null;
+  end;
+
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'tournaments'
+      and column_name = 'joined_slots'
+  ) then
+    execute 'update public.tournaments set joined_slots = $1 where id = $2'
+    using (v_filled_count + 1), p_tournament_id;
+  end if;
+
+  return v_participant;
+end;
+$$;
+
+revoke all on function public.join_tournament_atomic(uuid, integer) from public, anon;
+grant execute on function public.join_tournament_atomic(uuid, integer) to authenticated;
+
+-- 4. Safe Read-Only Participants Roster RPC (reads from tournament_participants + profiles IGN/UID)
+create or replace function public.get_tournament_participants(
+  p_tournament_id uuid
+)
+returns table (
+  id uuid,
+  tournament_id uuid,
+  user_id uuid,
+  slot_number integer,
+  kills integer,
+  rank integer,
+  payout numeric,
+  created_at timestamptz,
+  in_game_name text,
+  free_fire_uid text
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    tp.id,
+    tp.tournament_id,
+    tp.user_id,
+    tp.slot_number,
+    tp.kills,
+    tp.rank,
+    tp.payout,
+    tp.created_at,
+    coalesce(nullif(trim(tp.in_game_name), ''), p.in_game_name) as in_game_name,
+    coalesce(nullif(trim(tp.free_fire_uid), ''), p.free_fire_uid) as free_fire_uid
+  from public.tournament_participants tp
+  left join public.profiles p on p.id = tp.user_id
+  where tp.tournament_id = p_tournament_id
+  order by tp.slot_number asc nulls last, tp.created_at asc;
+$$;
+
+revoke all on function public.get_tournament_participants(uuid) from public, anon;
+grant execute on function public.get_tournament_participants(uuid) to authenticated;
+
+notify pgrst, 'reload schema';

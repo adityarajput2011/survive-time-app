@@ -16,55 +16,62 @@ val PlusJakartaSansFontFamily = FontFamily(
   Font(R.font.plus_jakarta_sans, FontWeight.ExtraBold),
 )
 
+val ChakraPetchFontFamily = FontFamily(
+  Font(R.font.chakra_petch, FontWeight.Normal),
+  Font(R.font.chakra_petch, FontWeight.Medium),
+  Font(R.font.chakra_petch, FontWeight.SemiBold),
+  Font(R.font.chakra_petch, FontWeight.Bold),
+)
+
 val SurviveTimeTypography = Typography(
   displayLarge = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
-    fontWeight = FontWeight.ExtraBold,
+    fontFamily = ChakraPetchFontFamily,
+    fontWeight = FontWeight.Bold,
     fontSize = 34.sp,
     lineHeight = 40.sp,
-    letterSpacing = 0.sp,
+    letterSpacing = 0.5.sp,
   ),
   headlineLarge = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
-    fontWeight = FontWeight.ExtraBold,
+    fontFamily = ChakraPetchFontFamily,
+    fontWeight = FontWeight.Bold,
     fontSize = 26.sp,
     lineHeight = 32.sp,
-    letterSpacing = 0.sp,
+    letterSpacing = 0.5.sp,
   ),
   headlineMedium = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
-    fontWeight = FontWeight.ExtraBold,
+    fontFamily = ChakraPetchFontFamily,
+    fontWeight = FontWeight.Bold,
     fontSize = 22.sp,
     lineHeight = 28.sp,
-    letterSpacing = 0.sp,
+    letterSpacing = 0.4.sp,
   ),
   headlineSmall = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
+    fontFamily = ChakraPetchFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 18.sp,
     lineHeight = 24.sp,
-    letterSpacing = 0.sp,
+    letterSpacing = 0.3.sp,
   ),
   titleLarge = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
+    fontFamily = ChakraPetchFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 20.sp,
     lineHeight = 26.sp,
-    letterSpacing = 0.sp,
+    letterSpacing = 0.3.sp,
   ),
   titleMedium = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
+    fontFamily = ChakraPetchFontFamily,
     fontWeight = FontWeight.SemiBold,
     fontSize = 16.sp,
     lineHeight = 22.sp,
-    letterSpacing = 0.1.sp,
+    letterSpacing = 0.2.sp,
   ),
   titleSmall = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
+    fontFamily = ChakraPetchFontFamily,
     fontWeight = FontWeight.SemiBold,
     fontSize = 14.sp,
     lineHeight = 20.sp,
-    letterSpacing = 0.1.sp,
+    letterSpacing = 0.2.sp,
   ),
   bodyLarge = TextStyle(
     fontFamily = PlusJakartaSansFontFamily,
@@ -88,11 +95,11 @@ val SurviveTimeTypography = Typography(
     letterSpacing = 0.15.sp,
   ),
   labelLarge = TextStyle(
-    fontFamily = PlusJakartaSansFontFamily,
+    fontFamily = ChakraPetchFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 14.sp,
     lineHeight = 18.sp,
-    letterSpacing = 0.25.sp,
+    letterSpacing = 0.3.sp,
   ),
   labelMedium = TextStyle(
     fontFamily = PlusJakartaSansFontFamily,

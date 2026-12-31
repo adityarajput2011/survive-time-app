@@ -10,11 +10,15 @@ import com.example.data.model.AuthUpdateUserRequest
 import com.example.data.model.AuthUserMetadata
 import com.example.data.model.LookupAuthEmailByPhoneRequest
 import com.example.data.model.Profile
+import com.example.data.model.ProfileFcmTokenUpdateRequest
 import com.example.data.model.ProfileInsertRequest
 import com.example.data.model.ProfileUpdateRequest
 import com.example.data.model.StorageSignRequest
 import com.example.data.remote.SupabaseClient
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -549,8 +553,48 @@ class AuthRepository(
     val session = sessionStore.getCurrentSession()
     val userId = session.userId
       ?: return RepoResult.Error("Not signed in.", isUnauthorized = true)
-    return ensureProfile(userId = userId, email = session.userEmail)
+    val result = ensureProfile(userId = userId, email = session.userEmail)
+    if (result is RepoResult.Success) {
+      runCatching { syncFcmToken() }
+    }
+    return result
   }
+
+  suspend fun syncFcmToken(explicitToken: String? = null): RepoResult<Unit> {
+    val session = sessionStore.getCurrentSession()
+    val userId = session.userId ?: return RepoResult.Error("Not signed in.", isUnauthorized = true)
+    val token = explicitToken?.trim()?.takeIf { it.isNotEmpty() } ?: fetchCurrentFcmToken()
+      ?: return RepoResult.Error("FCM token unavailable.")
+
+    return executeAuthenticated {
+      val response = try {
+        client.restApi.updateProfileFcmToken(
+          idFilter = "eq.$userId",
+          body = ProfileFcmTokenUpdateRequest(fcm_token = token),
+        )
+      } catch (e: Exception) {
+        return@executeAuthenticated RepoResult.Error(e.message ?: "Failed to sync FCM token.")
+      }
+      if (!response.isSuccessful) {
+        return@executeAuthenticated RepoResult.Error(
+          message = client.parseErrorMessage(response, "Failed to sync FCM token."),
+          isUnauthorized = response.code() == 401,
+        )
+      }
+      RepoResult.Success(Unit)
+    }
+  }
+
+  private suspend fun fetchCurrentFcmToken(): String? = runCatching {
+    suspendCancellableCoroutine<String?> { continuation ->
+      FirebaseMessaging.getInstance().token
+        .addOnCompleteListener { task ->
+          if (continuation.isActive) {
+            continuation.resume(if (task.isSuccessful) task.result else null)
+          }
+        }
+    }
+  }.getOrNull()
 
   suspend fun updateProfileDetails(
     inGameName: String,

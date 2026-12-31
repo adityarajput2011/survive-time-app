@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +56,7 @@ import java.util.Locale
 
 data class ArenaModeSpec(
   val key: String,
+  val modeKey: String,
   val title: String,
   val gridLabel: String,
   val badgeLabel: String,
@@ -70,7 +70,15 @@ data class ArenaModeSpec(
   val accentColor: Color,
   val badgeContainer: Color,
   val icon: ImageVector,
-)
+) {
+  /**
+   * Returns a cache-busted remote Supabase Storage banner URL when available,
+   * otherwise falls back to the bundled drawable resource ID.
+   */
+  fun bannerModel(customUrls: Map<String, String>): Any {
+    return customUrls[modeKey]?.takeIf { it.isNotBlank() } ?: bannerResId
+  }
+}
 
 data class ArenaModePair(
   val pairTitle: String,
@@ -79,8 +87,11 @@ data class ArenaModePair(
 )
 
 object ArenaModeCatalog {
+  const val ALL_MATCHES_BANNER_KEY = "all_matches"
+
   val survival = ArenaModeSpec(
     key = "Survival",
+    modeKey = "survival",
     title = "SURVIVAL",
     gridLabel = "SURVIVAL",
     badgeLabel = "BR • SURVIVAL",
@@ -98,6 +109,7 @@ object ArenaModeCatalog {
 
   val perKill = ArenaModeSpec(
     key = "Per Kill",
+    modeKey = "per_kill",
     title = "PER KILL",
     gridLabel = "PER KILL",
     badgeLabel = "BR • PER KILL",
@@ -115,48 +127,87 @@ object ArenaModeCatalog {
 
   val loneWolf = ArenaModeSpec(
     key = "Lone Wolf",
-    title = "LONE WOLF 1V1/2V2",
-    gridLabel = "LONE WOLF 1V1/2V2",
-    badgeLabel = "1V1 / 2V2 DUEL",
-    formatTag = "Iron Cage",
+    modeKey = "lone_wolf",
+    title = "LONE WOLF",
+    gridLabel = "LONE WOLF",
+    badgeLabel = "1V1 DUEL",
+    formatTag = "Iron Cage 1v1",
     prizeHighlight = "Winner Pool",
     prizeBreakdownFirst = "Match Winner: 100%",
-    prizeBreakdownSecond = "1V1 & 2V2 Rooms",
-    ruleSummary = "Fast Iron Cage duel in 1V1 or 2V2 format where the match winner takes the pool.",
-    supportsTeamSizeFilter = true,
+    prizeBreakdownSecond = "1v1 Solo Room",
+    ruleSummary = "Fast Iron Cage 1v1 duel where the solo match winner takes the full pool.",
+    supportsTeamSizeFilter = false,
     bannerResId = R.drawable.img_mode_lone_wolf,
     accentColor = ElectricCyan,
     badgeContainer = DeepNeonBlueFill,
     icon = Icons.Filled.Person,
   )
 
-  val loneWolfHead = ArenaModeSpec(
-    key = "Lone Wolf Head",
-    title = "LONE WOLF HEAD 1V1/2V2",
-    gridLabel = "LONE WOLF HEAD 1V1/2V2",
-    badgeLabel = "1V1 / 2V2 HEADSHOT",
-    formatTag = "Headshot Only",
+  val loneWolf2v2 = ArenaModeSpec(
+    key = "Lone Wolf 2v2",
+    modeKey = "lone_wolf_2v2",
+    title = "LONE WOLF 2V2",
+    gridLabel = "LONE WOLF 2V2",
+    badgeLabel = "2V2 DUEL",
+    formatTag = "Iron Cage 2v2",
+    prizeHighlight = "Winner Pool",
+    prizeBreakdownFirst = "Winning Duo: 100%",
+    prizeBreakdownSecond = "2v2 Duo Room",
+    ruleSummary = "Team up for high-tempo 2v2 Iron Cage duels—winning duo takes the pool.",
+    supportsTeamSizeFilter = false,
+    bannerResId = R.drawable.img_mode_lone_wolf,
+    accentColor = ElectricCyanBright,
+    badgeContainer = DeepNeonBlueFill,
+    icon = Icons.Filled.Groups,
+  )
+
+  val loneWolfHead1v1 = ArenaModeSpec(
+    key = "Lone Wolf Head 1v1",
+    modeKey = "lone_wolf_head_1v1",
+    title = "LONE WOLF HEAD 1V1",
+    gridLabel = "LONE WOLF HEAD 1V1",
+    badgeLabel = "1V1 HEADSHOT",
+    formatTag = "Headshot Only 1v1",
     prizeHighlight = "Headshot Win",
     prizeBreakdownFirst = "Winner Takes All",
-    prizeBreakdownSecond = "1V1 & 2V2 Headshot",
-    ruleSummary = "Pure headshot precision duel inside Iron Cage (1V1 or 2V2)—body kills are disqualified.",
-    supportsTeamSizeFilter = true,
+    prizeBreakdownSecond = "1v1 Headshot Only",
+    ruleSummary = "Pure headshot precision 1v1 duel inside Iron Cage—body kills are disqualified.",
+    supportsTeamSizeFilter = false,
     bannerResId = R.drawable.img_mode_lone_wolf_head,
     accentColor = ElectricCyanBright,
     badgeContainer = DeepNeonBlueFill,
     icon = Icons.Filled.GpsFixed,
   )
 
+  val loneWolfHead2v2 = ArenaModeSpec(
+    key = "Lone Wolf Head 2v2",
+    modeKey = "lone_wolf_head_2v2",
+    title = "LONE WOLF HEAD 2V2",
+    gridLabel = "LONE WOLF HEAD 2V2",
+    badgeLabel = "2V2 HEADSHOT",
+    formatTag = "Headshot Only 2v2",
+    prizeHighlight = "Headshot Win",
+    prizeBreakdownFirst = "Winning Duo: 100%",
+    prizeBreakdownSecond = "2v2 Headshot Only",
+    ruleSummary = "2v2 Iron Cage headshot-only clash—only clean one-tap eliminations count.",
+    supportsTeamSizeFilter = false,
+    bannerResId = R.drawable.img_mode_lone_wolf_head,
+    accentColor = AmberAccent,
+    badgeContainer = AmberContainer,
+    icon = Icons.Filled.GpsFixed,
+  )
+
   val clashSquad = ArenaModeSpec(
-    key = "Clash Squad",
+    key = "Clash Squad 1v1/2v2",
+    modeKey = "clash_squad",
     title = "CLASH SQUAD 1V1/2V2",
     gridLabel = "CLASH SQUAD 1V1/2V2",
     badgeLabel = "1V1 / 2V2 CLASH",
     formatTag = "Custom Room",
     prizeHighlight = "Winner Pool",
     prizeBreakdownFirst = "Winning Side: 100%",
-    prizeBreakdownSecond = "1V1 & 2V2 Custom",
-    ruleSummary = "Tactical round-based Clash Squad custom room supporting 1V1 and 2V2 lobbies.",
+    prizeBreakdownSecond = "1v1 & 2v2 Custom",
+    ruleSummary = "Tactical round-based Clash Squad custom room supporting 1v1 and 2v2 lobbies.",
     supportsTeamSizeFilter = true,
     bannerResId = R.drawable.img_mode_clash_squad,
     accentColor = AmberAccent,
@@ -165,15 +216,16 @@ object ArenaModeCatalog {
   )
 
   val clashSquadHead = ArenaModeSpec(
-    key = "Clash Squad Head",
+    key = "Clash Squad Head 1v1/2v2",
+    modeKey = "clash_squad_head",
     title = "CLASH SQUAD HEAD 1V1/2V2",
     gridLabel = "CLASH SQUAD HEAD 1V1/2V2",
     badgeLabel = "1V1 / 2V2 HEADSHOT",
     formatTag = "Headshot Custom",
     prizeHighlight = "Headshot Win",
     prizeBreakdownFirst = "Winning Side: 100%",
-    prizeBreakdownSecond = "1V1 & 2V2 One-Tap",
-    ruleSummary = "Clash Squad custom room (1V1 or 2V2) enforcing strict headshot-only eliminations.",
+    prizeBreakdownSecond = "1v1 & 2v2 One-Tap",
+    ruleSummary = "Clash Squad custom room (1v1 or 2v2) enforcing strict headshot-only eliminations.",
     supportsTeamSizeFilter = true,
     bannerResId = R.drawable.img_mode_clash_squad_head,
     accentColor = ElectricCyan,
@@ -181,12 +233,20 @@ object ArenaModeCatalog {
     icon = Icons.Filled.Bolt,
   )
 
-  // Strictly 6 modes divided into 3 exact rows — no other modes shown
+  /**
+   * Exact 8-mode set divided into 4 rows — no legacy or duplicate modes shown.
+   * 1. Survival | Per Kill
+   * 2. Lone Wolf | Lone Wolf 2v2
+   * 3. Lone Wolf Head 1v1 | Lone Wolf Head 2v2
+   * 4. Clash Squad 1v1/2v2 | Clash Squad Head 1v1/2v2
+   */
   val allModes: List<ArenaModeSpec> = listOf(
     survival,
     perKill,
     loneWolf,
-    loneWolfHead,
+    loneWolf2v2,
+    loneWolfHead1v1,
+    loneWolfHead2v2,
     clashSquad,
     clashSquadHead,
   )
@@ -200,19 +260,35 @@ object ArenaModeCatalog {
     ArenaModePair(
       pairTitle = "row_2_lone_wolf",
       left = loneWolf,
-      right = loneWolfHead,
+      right = loneWolf2v2,
     ),
     ArenaModePair(
-      pairTitle = "row_3_clash_squad",
+      pairTitle = "row_3_lone_wolf_head",
+      left = loneWolfHead1v1,
+      right = loneWolfHead2v2,
+    ),
+    ArenaModePair(
+      pairTitle = "row_4_clash_squad",
       left = clashSquad,
       right = clashSquadHead,
     ),
   )
 
+  /**
+   * Safely resolves canonical and legacy mode names/keys so historical matches never crash.
+   */
   fun findByMode(mode: String?): ArenaModeSpec? {
     if (mode.isNullOrBlank()) return null
     val normalized = normalizeModeLabel(mode)
-    return allModes.firstOrNull { it.key.equals(normalized, ignoreCase = true) }
+    return allModes.firstOrNull {
+      it.key.equals(normalized, ignoreCase = true) ||
+        it.modeKey.equals(mode.trim(), ignoreCase = true)
+    }
+  }
+
+  fun findByModeKey(modeKey: String?): ArenaModeSpec? {
+    if (modeKey.isNullOrBlank()) return null
+    return allModes.firstOrNull { it.modeKey.equals(modeKey.trim(), ignoreCase = true) }
   }
 
   fun detectTeamSizeTag(tournament: Tournament): String? {
@@ -243,12 +319,10 @@ fun ArenaModeGridCard(
   mode: ArenaModeSpec,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  customBannerUrl: String? = null,
 ) {
-  val previewPainter = if (LocalInspectionMode.current) {
-    painterResource(mode.bannerResId)
-  } else {
-    null
-  }
+  val fallbackPainter = painterResource(mode.bannerResId)
+  val model: Any = customBannerUrl?.takeIf { it.isNotBlank() } ?: mode.bannerResId
 
   NeonGlowCard(
     onClick = onClick,
@@ -257,7 +331,7 @@ fun ArenaModeGridCard(
     borderColor = NeonCardBorder,
     borderWidth = 1.dp,
     outerGlowColor = NeonCardOuterGlow,
-    modifier = modifier.testTag("mode_card_${mode.key.lowercase().replace(" ", "_")}"),
+    modifier = modifier.testTag("mode_card_${mode.modeKey}"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       Box(
@@ -267,10 +341,10 @@ fun ArenaModeGridCard(
           .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
       ) {
         AsyncImage(
-          model = mode.bannerResId,
+          model = model,
           contentDescription = "${mode.gridLabel} Banner",
-          placeholder = previewPainter,
-          error = previewPainter,
+          placeholder = fallbackPainter,
+          error = fallbackPainter,
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
         )
@@ -295,7 +369,7 @@ fun ArenaModeGridCard(
         modifier = Modifier
           .fillMaxWidth()
           .background(NeonCard)
-          .heightIn(min = 50.dp)
+          .heightIn(min = 52.dp)
           .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -310,8 +384,8 @@ fun ArenaModeGridCard(
           text = mode.gridLabel,
           style = MaterialTheme.typography.labelMedium.copy(
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.5.sp,
-            lineHeight = 14.sp,
+            fontSize = 11.sp,
+            lineHeight = 13.5.sp,
             letterSpacing = 0.2.sp,
           ),
           color = Color.White,

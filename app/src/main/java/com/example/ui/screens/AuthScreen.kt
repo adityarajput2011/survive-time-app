@@ -72,7 +72,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import com.example.R
+import com.example.data.model.AppConfig
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonOutlinedTextField
 import com.example.ui.components.NeonPrimaryCtaButton
@@ -97,6 +104,7 @@ import com.example.ui.viewmodel.AuthUiState
 @Composable
 fun AuthScreen(
   authState: AuthUiState,
+  appConfig: AppConfig = AppConfig.DEFAULT,
   onSignIn: (mobileOrEmail: String, password: String) -> Unit,
   onSignUp: (
     phone: String,
@@ -261,7 +269,7 @@ fun AuthScreen(
       Spacer(modifier = Modifier.height(6.dp))
 
       Text(
-        text = "Free Fire Multi-Mode Esports & Custom Tournaments",
+        text = appConfig.tagline,
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,
         textAlign = TextAlign.Center,
@@ -348,18 +356,70 @@ fun AuthScreen(
           }
 
           AnimatedVisibility(visible = authState.errorMessage != null) {
+            val errText = authState.errorMessage.orEmpty()
+            val isBanError = errText.contains("ban", ignoreCase = true) ||
+              errText.contains("restrict", ignoreCase = true) ||
+              errText.contains("suspend", ignoreCase = true)
+            val context = LocalContext.current
+            val clipboard = LocalClipboardManager.current
             Surface(
               shape = RoundedCornerShape(12.dp),
               color = AmberContainer,
               border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text(
-                text = authState.errorMessage.orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = AmberWarm,
+              Column(
                 modifier = Modifier.padding(12.dp),
-              )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = errText,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = AmberWarm,
+                )
+                if (isBanError) {
+                  Text(
+                    text = "Need help appealing a ban? Reach official support:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                  )
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    val links = listOfNotNull(
+                      appConfig.supportTelegram.takeIf { it.isNotBlank() }?.let { "Telegram" to it },
+                      appConfig.supportWhatsapp.takeIf { it.isNotBlank() }?.let { "WhatsApp" to it },
+                      appConfig.supportYoutube.takeIf { it.isNotBlank() }?.let { "YouTube" to it },
+                      appConfig.supportInstagram.takeIf { it.isNotBlank() }?.let { "Instagram" to it },
+                    )
+                    links.forEach { (label, url) ->
+                      OutlinedButton(
+                        onClick = {
+                          runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        },
+                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("auth_ban_support_${label.lowercase()}"),
+                      ) {
+                        Text(label, color = ElectricCyanBright, fontSize = 11.sp)
+                      }
+                    }
+                    if (appConfig.shareLink.isNotBlank()) {
+                      OutlinedButton(
+                        onClick = { clipboard.setText(AnnotatedString(appConfig.shareLink)) },
+                        border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("auth_ban_copy_share_link"),
+                      ) {
+                        Text("Copy App Link", color = AmberWarm, fontSize = 11.sp)
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
 

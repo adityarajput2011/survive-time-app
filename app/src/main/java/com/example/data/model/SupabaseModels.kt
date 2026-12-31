@@ -96,6 +96,18 @@ data class SupabaseErrorResponse(
       ?: hint?.takeIf { it.isNotBlank() && it != primary }
     return if (extra != null) "$primary ($extra)" else primary
   }
+
+  fun formatRawRpcError(httpStatus: Int, fallback: String): String {
+    val rawCode = code?.takeIf { it.isNotBlank() } ?: "null"
+    val rawMessage = message?.takeIf { it.isNotBlank() }
+      ?: error_description?.takeIf { it.isNotBlank() }
+      ?: msg?.takeIf { it.isNotBlank() }
+      ?: error?.takeIf { it.isNotBlank() }
+      ?: fallback
+    val rawDetails = details?.takeIf { it.isNotBlank() } ?: "null"
+    val hintLine = hint?.takeIf { it.isNotBlank() }?.let { "\nhint: $it" }.orEmpty()
+    return "HTTP $httpStatus\nerror.code: $rawCode\nerror.message: $rawMessage\nerror.details: $rawDetails$hintLine"
+  }
 }
 
 @JsonClass(generateAdapter = true)
@@ -108,6 +120,10 @@ data class Profile(
   val avatar_url: String? = null,
   val role: String? = null,
   val wallet_balance: Double = 0.0,
+  val deposit_balance: Double? = null,
+  val winning_balance: Double? = null,
+  val is_banned: Boolean? = null,
+  val fcm_token: String? = null,
   val created_at: String? = null,
 )
 
@@ -143,6 +159,19 @@ data class ProfileUpdateRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class ProfileFcmTokenUpdateRequest(
+  val fcm_token: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class SendRoomNotificationRequest(
+  val tournament_id: String,
+  val title: String,
+  val room_id: String,
+  val room_password: String,
+)
+
+@JsonClass(generateAdapter = true)
 data class StorageSignRequest(
   val expiresIn: Int = 31536000,
 )
@@ -154,9 +183,9 @@ data class StorageSignResponse(
 
 @JsonClass(generateAdapter = true)
 data class Tournament(
-  val id: String,
-  val title: String,
-  val mode: String,
+  val id: String = "",
+  val title: String = "",
+  val mode: String = "",
   val entry_fee: Double = 0.0,
   val prize_pool: Double = 0.0,
   val max_slots: Int = 0,
@@ -165,25 +194,79 @@ data class Tournament(
   val room_password: String? = null,
   val starts_at: String? = null,
   val created_at: String? = null,
-)
+  val map: String? = null,
+  val banner_url: String? = null,
+  val format: String? = null,
+  val match_time: String? = null,
+  val scheduled_at: String? = null,
+  val joined_slots: Int? = null,
+  val joined_count: Int? = null,
+  val tournament_id: String? = null,
+  val show_room_publicly: Boolean? = null,
+) {
+  fun resolvedId(fallbackId: String? = null): String {
+    return id.trim()
+      .ifBlank { tournament_id?.trim().orEmpty() }
+      .ifBlank { fallbackId?.trim().orEmpty() }
+  }
+
+  fun resolvedJoinedCount(): Int = maxOf(joined_slots ?: 0, joined_count ?: 0)
+}
 
 @JsonClass(generateAdapter = true)
 data class TournamentEntry(
-  val id: String,
-  val tournament_id: String,
-  val user_id: String,
+  val id: String = "",
+  val tournament_id: String = "",
+  val user_id: String = "",
+  val auth_user_id: String? = null,
+  val profile_id: String? = null,
+  val player_id: String? = null,
   val slot_number: Int? = null,
   val kills: Int? = null,
   val rank: Int? = null,
   val payout: Double? = null,
   val created_at: String? = null,
-)
+  val in_game_name: String? = null,
+  val free_fire_uid: String? = null,
+  val phone: String? = null,
+) {
+  fun resolvedUserId(): String {
+    return user_id.trim()
+      .ifBlank { auth_user_id?.trim().orEmpty() }
+      .ifBlank { profile_id?.trim().orEmpty() }
+      .ifBlank { player_id?.trim().orEmpty() }
+  }
+
+  fun matchesAnyUserId(candidateIds: Collection<String>): Boolean {
+    if (candidateIds.isEmpty()) return false
+    val normalizedCandidates = candidateIds
+      .map { it.trim().lowercase() }
+      .filter { it.isNotEmpty() }
+      .toSet()
+    if (normalizedCandidates.isEmpty()) return false
+    val entryIds = listOfNotNull(user_id, auth_user_id, profile_id, player_id)
+      .map { it.trim().lowercase() }
+      .filter { it.isNotEmpty() }
+    return entryIds.any { it in normalizedCandidates }
+  }
+}
 
 @JsonClass(generateAdapter = true)
 data class TournamentEntryInsertRequest(
   val tournament_id: String,
   val user_id: String,
   val slot_number: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class JoinTournamentAtomicRpcRequest(
+  val p_tournament_id: String,
+  val p_desired_slot: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class GetTournamentParticipantsRpcRequest(
+  val p_tournament_id: String,
 )
 
 @JsonClass(generateAdapter = true)
@@ -195,6 +278,7 @@ data class WalletRequest(
   val utr_reference: String? = null,
   val upi_id: String? = null,
   val status: String = "pending",
+  val admin_note: String? = null,
   val created_at: String? = null,
 )
 
@@ -214,6 +298,39 @@ data class WalletRequestInsert(
   init {
     require(status == "pending") { "Client wallet requests must always be submitted as pending." }
     require(type == "deposit" || type == "withdrawal") { "Invalid wallet request type." }
+  }
+}
+
+@JsonClass(generateAdapter = true)
+data class WalletLedgerEntry(
+  val id: String = "",
+  val user_id: String = "",
+  val direction: String = "",
+  val type: String? = null,
+  val bucket: String? = null,
+  val amount: Double = 0.0,
+  val balance_after: Double? = null,
+  val reason: String? = null,
+  val title: String? = null,
+  val description: String? = null,
+  val subtitle: String? = null,
+  val tournament_id: String? = null,
+  val mode: String? = null,
+  val match_time: String? = null,
+  val created_at: String? = null,
+) {
+  fun resolvedDirection(): String {
+    val raw = direction.trim().ifBlank { type?.trim().orEmpty() }.lowercase()
+    return when (raw) {
+      "credit", "deposit", "refund", "winning", "winnings", "payout" -> "credit"
+      else -> "debit"
+    }
+  }
+
+  fun resolvedTitle(): String? {
+    return title?.trim()?.takeIf { it.isNotEmpty() }
+      ?: reason?.trim()?.takeIf { it.isNotEmpty() }
+      ?: description?.trim()?.takeIf { it.isNotEmpty() }
   }
 }
 
@@ -238,6 +355,7 @@ data class TournamentInsertRequest(
   val room_id: String? = null,
   val room_password: String? = null,
   val starts_at: String? = null,
+  val show_room_publicly: Boolean? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -251,11 +369,82 @@ data class TournamentUpdateRequest(
   val room_id: String? = null,
   val room_password: String? = null,
   val starts_at: String? = null,
+  val show_room_publicly: Boolean? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TournamentParticipantUpdateRequest(
+  val kills: Int? = null,
+  val rank: Int? = null,
+  val payout: Double? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WalletTransactionInsertRequest(
+  val user_id: String,
+  val direction: String = "credit",
+  val type: String = "credit",
+  val bucket: String = "winnings",
+  val amount: Double,
+  val balance_after: Double? = null,
+  val title: String? = null,
+  val reason: String? = null,
+  val description: String? = null,
+  val tournament_id: String? = null,
+  val mode: String? = null,
+  val created_by: String? = null,
+  val created_at: String? = null,
+  val match_time: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
 data class WalletRequestStatusUpdate(
   val status: String,
+  val admin_note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WalletRequestStatusOnlyUpdate(
+  val status: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminAdjustWalletRpcRequest(
+  val p_user_id: String,
+  val p_direction: String,
+  val p_amount: Double,
+  val p_count_as_winnings: Boolean,
+  val p_reason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminModerateWalletRequestRpcRequest(
+  val p_request_id: String,
+  val p_status: String,
+  val p_admin_note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminModerateWalletRequestMinimalRpcRequest(
+  val p_request_id: String,
+  val p_status: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminRemoveLeaderboardRpcRequest(
+  val p_user_id: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class ClearOldTransactionsRpcRequest(
+  val p_days: Int = 30,
+)
+
+@JsonClass(generateAdapter = true)
+data class NoticeInsertRequest(
+  val title: String? = null,
+  val message: String,
+  val active: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -292,3 +481,17 @@ data class Notice(
     }
   }
 }
+
+@JsonClass(generateAdapter = true)
+data class ModeBannerRecord(
+  val mode_key: String,
+  val banner_url: String,
+  val updated_at: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ModeBannerUpsertRequest(
+  val mode_key: String,
+  val banner_url: String,
+)
+

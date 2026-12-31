@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AppConfig
+import com.example.data.model.DEFAULT_SUPPORT_EMAIL
 import com.example.data.model.Profile
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
@@ -97,7 +99,7 @@ private data class PollOptionItem(
 private val HOME_POLL_OPTIONS = listOf(
   PollOptionItem("bermuda_survival", "Bermuda • Survival", 42),
   PollOptionItem("purgatory_per_kill", "Purgatory • Per Kill", 35),
-  PollOptionItem("kalahari_free", "Kalahari • Free Match", 23),
+  PollOptionItem("lone_wolf_2v2", "Iron Cage • Lone Wolf 2v2", 23),
 )
 
 @Composable
@@ -106,6 +108,7 @@ fun HomeScreen(
   matchesState: MatchesUiState,
   selectedPollOption: String?,
   noticeText: String? = null,
+  appConfig: AppConfig = AppConfig.DEFAULT,
   onVotePoll: (String) -> Unit,
   onOpenAllMatches: () -> Unit,
   onOpenFreeMatches: () -> Unit,
@@ -123,8 +126,15 @@ fun HomeScreen(
     null
   }
 
-  val totalTournaments = matchesState.totalCount?.toInt() ?: matchesState.tournaments.size
-  val freeMatchesCount = matchesState.tournaments.count {
+  val availableTournaments = androidx.compose.runtime.remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
+    matchesState.tournaments.filterNot { it.resolvedId() in matchesState.joinedTournamentIds }
+  }
+  val totalTournaments = if (matchesState.selectedModeFilter == null && matchesState.tournaments.isNotEmpty()) {
+    availableTournaments.size
+  } else {
+    matchesState.totalCount?.toInt() ?: availableTournaments.size
+  }
+  val freeMatchesCount = availableTournaments.count {
     it.entry_fee <= 0.0 || it.mode.contains("free", ignoreCase = true)
   }
   val noticesList = androidx.compose.runtime.remember(
@@ -267,7 +277,7 @@ fun HomeScreen(
               color = Color.White,
             )
             Text(
-              text = "Choose your arena & drop in",
+              text = appConfig.tagline,
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
             )
@@ -318,11 +328,14 @@ fun HomeScreen(
             .testTag("home_all_matches_card"),
         ) {
           Box(modifier = Modifier.fillMaxSize()) {
+            val customAllMatchesUrl = matchesState.modeBannerUrls[ArenaModeCatalog.ALL_MATCHES_BANNER_KEY]
+              ?.takeIf { it.isNotBlank() }
+            val allMatchesFallback = painterResource(R.drawable.img_all_matches_banner)
             AsyncImage(
-              model = R.drawable.img_all_matches_banner,
+              model = customAllMatchesUrl ?: R.drawable.img_all_matches_banner,
               contentDescription = "All Matches Arena Banner",
-              placeholder = previewAllMatchesPainter,
-              error = previewAllMatchesPainter,
+              placeholder = allMatchesFallback,
+              error = allMatchesFallback,
               contentScale = ContentScale.Crop,
               colorFilter = bannerToneFilter,
               modifier = Modifier.fillMaxSize(),
@@ -415,86 +428,96 @@ fun HomeScreen(
         }
       }
 
-      // 4. Large Banner Card: FREE MATCH (with "VIEW FREE ->", NO image)
+      // 4. Large Banner Card: FREE MATCH (with attached image banner)
       item {
+        val bannerToneFilter = androidx.compose.runtime.remember {
+          val satMatrix = ColorMatrix().apply { setToSaturation(0.95f) }
+          val scale = 0.92f * 0.98f
+          val translate = (1f - 0.98f) * 0.5f * 255f
+          val bcMatrix = ColorMatrix(
+            floatArrayOf(
+              scale, 0f, 0f, 0f, translate,
+              0f, scale, 0f, 0f, translate,
+              0f, 0f, scale, 0f, translate,
+              0f, 0f, 0f, 1f, 0f,
+            )
+          )
+          bcMatrix.timesAssign(satMatrix)
+          ColorFilter.colorMatrix(bcMatrix)
+        }
+
         NeonGlowCard(
           onClick = onOpenFreeMatches,
           cornerRadius = 20.dp,
-          borderColor = NeonCardBorder,
-          borderWidth = 1.2.dp,
+          borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
+          borderWidth = 1.dp,
+          outerGlowColor = NeonCardOuterGlow,
           modifier = Modifier
             .fillMaxWidth()
-            .height(148.dp)
+            .height(180.dp)
             .testTag("home_free_match_card"),
         ) {
           Box(modifier = Modifier.fillMaxSize()) {
-            // Clean tactical cyan-emerald geometric glow backdrop (no image)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-              drawCircle(
-                brush = Brush.radialGradient(
-                  colors = listOf(
-                    ElectricCyan.copy(alpha = 0.22f),
-                    EmeraldVerified.copy(alpha = 0.1f),
-                    Color.Transparent,
-                  ),
-                  center = Offset(size.width * 0.86f, size.height * 0.28f),
-                  radius = size.width * 0.55f,
-                ),
-                center = Offset(size.width * 0.86f, size.height * 0.28f),
-                radius = size.width * 0.55f,
-              )
-              val gridStep = 28.dp.toPx()
-              var x = gridStep
-              while (x < size.width) {
-                drawLine(
-                  color = ElectricCyan.copy(alpha = 0.06f),
-                  start = Offset(x, 0f),
-                  end = Offset(x, size.height),
-                  strokeWidth = 1.dp.toPx(),
+            val freeMatchFallback = painterResource(R.drawable.img_free_match_banner)
+            AsyncImage(
+              model = R.drawable.img_free_match_banner,
+              contentDescription = "Free Match Banner",
+              placeholder = freeMatchFallback,
+              error = freeMatchFallback,
+              contentScale = ContentScale.Crop,
+              colorFilter = bannerToneFilter,
+              modifier = Modifier.fillMaxSize(),
+            )
+
+            // Dark bottom gradient scrim
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(
+                  Brush.verticalGradient(
+                    colorStops = arrayOf(
+                      0.0f to Color.Transparent,
+                      0.50f to Color.Transparent,
+                      0.78f to PureBlack.copy(alpha = 0.48f),
+                      1.0f to PureBlack.copy(alpha = 0.80f),
+                    )
+                  )
                 )
-                x += gridStep
-              }
-            }
+            )
 
             Column(
               modifier = Modifier
                 .fillMaxSize()
-                .padding(18.dp),
+                .padding(16.dp),
               verticalArrangement = Arrangement.SpaceBetween,
             ) {
               Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Surface(
-                  shape = RoundedCornerShape(8.dp),
-                  color = EmeraldContainer,
-                  border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.7f)),
+                  shape = RoundedCornerShape(12.dp),
+                  color = PureBlack.copy(alpha = 0.72f),
+                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                   ) {
                     Icon(
                       imageVector = Icons.Filled.Bolt,
                       contentDescription = null,
-                      tint = EmeraldVerified,
+                      tint = ElectricCyanBright,
                       modifier = Modifier.size(14.dp),
                     )
                     Text(
-                      text = "ZERO ENTRY FEE",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = EmeraldVerified,
+                      text = if (freeMatchesCount > 0) "$freeMatchesCount AVAILABLE" else "FREE TO PLAY",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = ElectricCyanBright,
                     )
                   }
-                }
-                if (freeMatchesCount > 0) {
-                  Text(
-                    text = "$freeMatchesCount open now",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ElectricCyanBright,
-                  )
                 }
               }
 
@@ -506,30 +529,34 @@ fun HomeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = "FREE MATCH",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
                     color = Color.White,
                   )
                 }
 
-                Surface(
-                  shape = RoundedCornerShape(10.dp),
-                  color = DeepNeonBlueFill,
-                  border = BorderStroke(1.2.dp, ElectricCyan),
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                      Brush.horizontalGradient(
+                        colors = listOf(ElectricCyanNeon, ElectricBlueCta)
+                      )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                   ) {
                     Text(
                       text = "VIEW FREE",
-                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                      color = ElectricCyanBright,
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                      color = Color.White,
                     )
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                       contentDescription = "View Free Matches",
-                      tint = ElectricCyanBright,
+                      tint = Color.White,
                       modifier = Modifier.size(16.dp),
                     )
                   }
@@ -610,7 +637,8 @@ fun HomeScreen(
   }
 
   if (showSupportDialog) {
-    val supportEmail = "support@survivetime.app"
+    val supportEmail = appConfig.supportEmail.ifBlank { DEFAULT_SUPPORT_EMAIL }
+    val shareLink = appConfig.shareLink
     val playerUidText = profile?.id?.take(12) ?: "-"
     AlertDialog(
       onDismissRequest = { showSupportDialog = false },
@@ -653,6 +681,34 @@ fun HomeScreen(
                 }
               ) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy support email", tint = ElectricCyan)
+              }
+            }
+          }
+          if (shareLink.isNotBlank()) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = PureBlack,
+              border = BorderStroke(1.dp, DeepNeonBlue),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("Share Survive Time", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  Text(shareLink, style = MaterialTheme.typography.labelMedium, color = ElectricCyanBright, maxLines = 1)
+                }
+                IconButton(
+                  onClick = {
+                    clipboardManager.setText(AnnotatedString(shareLink))
+                    onShowFeedback("Share link copied")
+                  },
+                  modifier = Modifier.testTag("home_copy_share_link_button"),
+                ) {
+                  Icon(Icons.Filled.ContentCopy, contentDescription = "Copy share link", tint = ElectricCyan)
+                }
               }
             }
           }

@@ -368,7 +368,7 @@ class AuthRepositoryTest {
         Profile(id = "u3", phone = "6203098554")
       )
     )
-    assertTrue(
+    assertFalse(
       isAuthorizedAdminProfile(
         Profile(id = "u4", phone = "919876543210", role = "admin")
       )

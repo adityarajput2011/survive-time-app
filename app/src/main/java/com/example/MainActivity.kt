@@ -1,13 +1,21 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +91,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -98,16 +107,18 @@ import coil.compose.AsyncImage
 import com.example.data.remote.RealtimeEvent
 import com.example.data.repository.isAuthorizedAdminProfile
 import com.example.ui.components.PulseReticleLogo
+import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.screens.AdminStatsScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ConfirmMatchEntryBottomSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LeaderboardScreen
 import com.example.ui.screens.MatchesScreen
 import com.example.ui.screens.MyMatchesScreen
 import com.example.ui.screens.ProfileScreen
-import com.example.ui.screens.TournamentDetailBottomSheet
+import com.example.ui.screens.TournamentDetailsFullScreenDialog
 import com.example.ui.screens.WalletScreen
 import com.example.ui.theme.DeepNeonBlue
 import com.example.ui.theme.DeepNeonBlueFill
@@ -129,6 +140,8 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.LeaderboardViewModel
 import com.example.ui.viewmodel.MatchesViewModel
 import com.example.ui.viewmodel.WalletViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 object NavRoutes {
@@ -213,6 +226,15 @@ fun SurviveTimeRoot(
     factory = AuthViewModel.Factory(container.authRepository)
   )
   val authState by authViewModel.uiState.collectAsStateWithLifecycle()
+  val appConfig by container.firestoreConfigRepository.appConfig.collectAsStateWithLifecycle()
+
+  val rootLifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(rootLifecycleOwner) {
+    container.firestoreConfigRepository.startAppConfigListener()
+    onDispose {
+      container.firestoreConfigRepository.stopAppConfigListener()
+    }
+  }
 
   LaunchedEffect(incomingRecoveryToken) {
     if (!incomingRecoveryToken.isNullOrBlank()) {
@@ -228,7 +250,25 @@ fun SurviveTimeRoot(
         .background(PureBlack),
       contentAlignment = Alignment.Center,
     ) {
-      PulseReticleLogo(reticleSize = 52.dp, showTitle = true, subtitle = "INITIALIZING")
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+      ) {
+        Image(
+          painter = painterResource(id = R.drawable.img_survive_time_dragon),
+          contentDescription = "Survive Time Logo",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.size(196.dp),
+        )
+        Text(
+          text = "INITIALIZING",
+          style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 2.5.sp,
+          ),
+          color = ElectricCyanBright,
+        )
+      }
     }
     return
   }
@@ -239,6 +279,7 @@ fun SurviveTimeRoot(
     }
     AuthScreen(
       authState = authState,
+      appConfig = appConfig,
       onSignIn = authViewModel::signIn,
       onSignUp = authViewModel::signUp,
       onForgotPassword = authViewModel::sendPasswordReset,
@@ -252,13 +293,13 @@ fun SurviveTimeRoot(
   }
 
   val matchesViewModel: MatchesViewModel = viewModel(
-    factory = MatchesViewModel.Factory(container.tournamentRepository)
+    factory = MatchesViewModel.Factory(container.tournamentRepository, container.sessionStore)
   )
   val leaderboardViewModel: LeaderboardViewModel = viewModel(
     factory = LeaderboardViewModel.Factory(container.leaderboardRepository)
   )
   val walletViewModel: WalletViewModel = viewModel(
-    factory = WalletViewModel.Factory(container.walletRepository)
+    factory = WalletViewModel.Factory(container.walletRepository, container.sessionStore)
   )
   val adminStatsViewModel: AdminStatsViewModel = viewModel(
     factory = AdminStatsViewModel.Factory(container.adminStatsRepository, container.sessionStore)
@@ -268,10 +309,33 @@ fun SurviveTimeRoot(
   val leaderboardState by leaderboardViewModel.uiState.collectAsStateWithLifecycle()
   val walletState by walletViewModel.uiState.collectAsStateWithLifecycle()
   val adminStatsState by adminStatsViewModel.uiState.collectAsStateWithLifecycle()
+  val firestoreTelemetry by container.firestoreConfigRepository.telemetry.collectAsStateWithLifecycle()
   val pollVote by container.sessionStore.pollVoteFlow.collectAsStateWithLifecycle(initialValue = null)
   val savedPlayerName by container.sessionStore.playerNameFlow(authState.userId).collectAsStateWithLifecycle(initialValue = null)
 
   var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
+
+  val notificationPermissionContext = LocalContext.current
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) {
+      // Sync FCM token once permission is granted
+    }
+  }
+  LaunchedEffect(authState.userId) {
+    if (!authState.userId.isNullOrBlank()) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(
+          notificationPermissionContext,
+          Manifest.permission.POST_NOTIFICATIONS,
+        ) != PackageManager.PERMISSION_GRANTED
+      ) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+      runCatching { container.authRepository.syncFcmToken() }
+    }
+  }
 
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -322,12 +386,13 @@ fun SurviveTimeRoot(
     }
   }
 
-  LaunchedEffect(authState.userId) {
+  LaunchedEffect(authState.userId, authState.profile?.id) {
     val uid = authState.userId
+    val pid = authState.profile?.id
     adminStatsViewModel.resetGateOnAccountSwitch()
     lastRouteSyncMs.clear()
     hasInitializedRouteRef.value = false
-    matchesViewModel.loadInitial(uid)
+    matchesViewModel.loadInitial(uid, pid)
     leaderboardViewModel.loadLeaderboard("all", silent = false)
     walletViewModel.loadRequests(uid, silent = false)
     if (!uid.isNullOrBlank()) {
@@ -359,6 +424,9 @@ fun SurviveTimeRoot(
         is RealtimeEvent.NoticeChanged -> {
           matchesViewModel.applyRealtimeEvent(event)
         }
+        is RealtimeEvent.ParticipantChanged -> {
+          matchesViewModel.applyRealtimeEvent(event)
+        }
         is RealtimeEvent.ProfileChanged -> {
           val record = event.newRecord
           if (record != null) {
@@ -374,7 +442,7 @@ fun SurviveTimeRoot(
     }
   }
 
-  // Silent tab-switch refetch (keeps existing UI visible, no spinner or login reset)
+  // Silent tab-switch refetch (keeps existing UI visible; always force-queries tournament_participants on My Matches)
   LaunchedEffect(currentRoute) {
     if (currentRoute == null) return@LaunchedEffect
     if (!hasInitializedRouteRef.value) {
@@ -382,7 +450,11 @@ fun SurviveTimeRoot(
       lastRouteSyncMs[currentRoute] = System.currentTimeMillis()
       return@LaunchedEffect
     }
-    silentRefetchForRoute(currentRoute, authState.userId)
+    silentRefetchForRoute(
+      route = currentRoute,
+      userId = authState.userId,
+      force = currentRoute == NavRoutes.MY_MATCHES,
+    )
   }
 
   // Lifecycle-aware Realtime cleanup on unmount/stop & silent refetch on resume (visibilitychange equivalent)
@@ -453,6 +525,7 @@ fun SurviveTimeRoot(
     NavRoutes.TOURNAMENTS,
     NavRoutes.MY_MATCHES,
     NavRoutes.LEADERBOARD,
+    NavRoutes.WALLET,
   ) || currentRoute == null
 
   val showTopHeader = currentRoute == NavRoutes.HOME || currentRoute == null
@@ -711,6 +784,7 @@ fun SurviveTimeRoot(
                 matchesState = matchesState,
                 selectedPollOption = pollVote,
                 noticeText = adminStatsState.noticeBannerText,
+                appConfig = appConfig,
                 onVotePoll = { optionId ->
                   scope.launch {
                     container.sessionStore.savePollVote(optionId)
@@ -743,6 +817,7 @@ fun SurviveTimeRoot(
                 onRefresh = { matchesViewModel.refresh(silent = false) },
                 onLoadNextPage = matchesViewModel::loadNextPage,
                 onOpenTournament = matchesViewModel::openTournamentDetails,
+                onJoinTournament = matchesViewModel::openConfirmJoinSheet,
               )
             }
             composable(NavRoutes.MY_MATCHES) {
@@ -750,10 +825,12 @@ fun SurviveTimeRoot(
                 matchesState = matchesState,
                 onOpenTournamentDetail = matchesViewModel::openTournamentDetails,
                 onBrowseTournaments = { navigateTab(NavRoutes.TOURNAMENTS) },
-                onRefresh = { matchesViewModel.refreshMyMatches(silent = false) },
+                onRefresh = { matchesViewModel.refreshMyMatches(silent = true) },
                 onCopiedFeedback = { msg ->
                   scope.launch { snackbarHostState.showSnackbar(msg) }
                 },
+                onBack = { navigateTab(NavRoutes.HOME) },
+                onOpenNotifications = { showNotificationsDialog = true },
               )
             }
             composable(NavRoutes.LEADERBOARD) {
@@ -771,21 +848,46 @@ fun SurviveTimeRoot(
               )
             }
             composable(NavRoutes.WALLET) {
+              val walletTournamentsById = remember(matchesState.tournaments, matchesState.joinedTournamentsById) {
+                matchesState.tournaments.associateBy { it.resolvedId() } + matchesState.joinedTournamentsById
+              }
               WalletScreen(
                 profile = authState.profile,
                 walletState = walletState,
-                onSelectTab = walletViewModel::setTab,
-                onSubmitDeposit = { amount, utr, clearInputs ->
-                  walletViewModel.submitDeposit(authState.userId, amount, utr, clearInputs)
+                userEntries = matchesState.userEntriesByTournamentId.values,
+                tournamentsById = walletTournamentsById,
+                appConfig = appConfig,
+                onSelectQuickDepositAmount = { amount -> walletViewModel.selectQuickDepositAmount(amount, appConfig) },
+                onCustomDepositTextChanged = walletViewModel::onCustomDepositTextChanged,
+                onOpenAddMoneyQr = { walletViewModel.openQrDeposit(authState.userId, appConfig) },
+                onResumeDraft = walletViewModel::resumePendingDepositDraft,
+                onDiscardDraft = { walletViewModel.discardDepositDraft(authState.userId) },
+                onDraftLast4Changed = { raw -> walletViewModel.updateDraftLast4(authState.userId, raw) },
+                onRefreshDraftTimer = { walletViewModel.refreshDepositTimer(authState.userId) },
+                onDismissQrKeepDraft = { walletViewModel.dismissQrDepositKeepDraft(authState.userId) },
+                onSubmitDepositFromModal = {
+                  walletViewModel.submitDepositFromModal(authState.userId, appConfig) { msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                  }
                 },
-                onSubmitWithdrawal = { amount, upi, clearInputs ->
-                  walletViewModel.submitWithdrawal(
+                onOpenWithdrawModal = { walletViewModel.openWithdrawModal(authState.userEmail) },
+                onCloseWithdrawModal = walletViewModel::closeWithdrawModal,
+                onSelectWithdrawMethod = walletViewModel::setWithdrawMethod,
+                onWithdrawAmountChanged = walletViewModel::updateWithdrawAmount,
+                onWithdrawUpiChanged = walletViewModel::updateWithdrawUpiId,
+                onWithdrawEmailChanged = walletViewModel::updateWithdrawEmail,
+                onConfirmWithdraw = { withdrawableBalance ->
+                  walletViewModel.submitWithdrawalFromModal(
                     userId = authState.userId,
-                    amountText = amount,
-                    upiId = upi,
-                    currentBalance = authState.profile?.wallet_balance ?: 0.0,
-                    onSuccess = clearInputs,
+                    withdrawableBalance = withdrawableBalance,
+                    appConfig = appConfig,
+                    onSuccess = { msg ->
+                      scope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
                   )
+                },
+                onCopiedFeedback = { msg ->
+                  scope.launch { snackbarHostState.showSnackbar(msg) }
                 },
                 onRefresh = {
                   authViewModel.refreshProfile(silent = false)
@@ -804,6 +906,7 @@ fun SurviveTimeRoot(
                 matchesState = matchesState,
                 savedPlayerName = savedPlayerName,
                 isAuthorizedAdmin = isAuthorizedAdmin,
+                appConfig = appConfig,
                 onSaveProfile = { playerName, ign, uid, phone ->
                   scope.launch {
                     authState.userId?.let { container.sessionStore.savePlayerName(it, playerName) }
@@ -841,18 +944,56 @@ fun SurviveTimeRoot(
               }
               AdminStatsScreen(
                 state = adminStatsState,
+                appConfig = appConfig,
+                telemetry = firestoreTelemetry,
+                isOffPeakIstNow = container.firestoreConfigRepository.isOffPeakIstWindowNow(),
                 onSetVerifyMode = adminStatsViewModel::setVerifyMode,
                 onVerifyUnlock = adminStatsViewModel::verifyAndUnlock,
                 onLockAdmin = adminStatsViewModel::lockAdmin,
                 onSelectTab = adminStatsViewModel::selectTab,
                 onSelectModeFilter = adminStatsViewModel::selectModeFilter,
+                onSelectDepositStatusFilter = adminStatsViewModel::selectDepositStatusFilter,
+                onSelectWithdrawStatusFilter = adminStatsViewModel::selectWithdrawStatusFilter,
                 onRefresh = { adminStatsViewModel.loadDashboard(silent = false, isManualRefresh = true) },
-                onCreateTournament = { title, mode, entry, pool, slots, startsAt ->
-                  adminStatsViewModel.createTournament(title, mode, entry, pool, slots, startsAt)
+                onRefreshTelemetry = {
+                  scope.launch {
+                    container.firestoreConfigRepository.refreshAppConfigs()
+                    snackbarHostState.showSnackbar("Firestore config synced.")
+                  }
+                },
+                onToggleOffPeakOverride = container.firestoreConfigRepository::setOffPeakCleanupOverride,
+                onCleanConfigLogsNote = {
+                  scope.launch {
+                    snackbarHostState.showSnackbar("Config logs retention checked (Spark 20k/day quota safe).")
+                  }
+                },
+                onCreateTournament = { payload ->
+                  adminStatsViewModel.createTournament(
+                    title = payload.title,
+                    mode = payload.mode,
+                    entryFee = payload.entryFee,
+                    prizePool = payload.prizePool,
+                    maxSlots = payload.maxSlots,
+                    startsAt = payload.startsAtIsoUtc,
+                    status = payload.status,
+                    roomId = payload.roomId,
+                    roomPassword = payload.roomPassword,
+                  )
                   matchesViewModel.refresh(silent = true)
                 },
-                onUpdateTournament = { id, title, mode, entry, pool, slots, startsAt ->
-                  adminStatsViewModel.updateTournamentDetails(id, title, mode, entry, pool, slots, startsAt)
+                onUpdateTournament = { id, payload ->
+                  adminStatsViewModel.updateTournamentDetails(
+                    tournamentId = id,
+                    title = payload.title,
+                    mode = payload.mode,
+                    entryFee = payload.entryFee,
+                    prizePool = payload.prizePool,
+                    maxSlots = payload.maxSlots,
+                    startsAt = payload.startsAtIsoUtc,
+                    status = payload.status,
+                    roomId = payload.roomId,
+                    roomPassword = payload.roomPassword,
+                  )
                   matchesViewModel.refresh(silent = true)
                 },
                 onUpdateRoom = { id, roomId, roomPass ->
@@ -860,8 +1001,11 @@ fun SurviveTimeRoot(
                   matchesViewModel.refresh(silent = true)
                 },
                 onUpdateStatus = { id, status ->
-                  adminStatsViewModel.updateTournamentStatus(id, status)
-                  matchesViewModel.refresh(silent = true)
+                  adminStatsViewModel.updateTournamentStatus(
+                    tournamentId = id,
+                    newStatus = status,
+                    onSuccess = { matchesViewModel.refresh(silent = true) },
+                  )
                 },
                 onDeleteTournament = { id ->
                   adminStatsViewModel.deleteTournament(id)
@@ -869,16 +1013,60 @@ fun SurviveTimeRoot(
                 },
                 onOpenTournamentPlayers = adminStatsViewModel::openTournamentPlayers,
                 onCloseTournamentPlayers = adminStatsViewModel::closeTournamentPlayers,
-                onModerateWalletRequest = { id, newStatus ->
-                  adminStatsViewModel.moderateWalletRequest(id, newStatus)
+                onModerateWalletRequest = { id, newStatus, adminNote ->
+                  adminStatsViewModel.moderateWalletRequest(id, newStatus, adminNote)
                   walletViewModel.loadRequests(authState.userId, silent = true)
                 },
+                onOpenManageWallet = adminStatsViewModel::openManagePlayerWallet,
+                onCloseManageWallet = adminStatsViewModel::closeManagePlayerWallet,
+                onAdjustPlayerWallet = adminStatsViewModel::adjustPlayerWallet,
+                onResetPlayerPassword = adminStatsViewModel::sendPlayerPasswordReset,
+                onRemovePlayerFromLeaderboard = adminStatsViewModel::removePlayerFromLeaderboard,
+                onClearOldTransactions = adminStatsViewModel::clearOldTransactions,
                 onBanPhone = adminStatsViewModel::banPhone,
                 onUnbanPhone = adminStatsViewModel::unbanPhone,
                 onSaveRules = adminStatsViewModel::saveTournamentRules,
                 onSaveNotice = adminStatsViewModel::saveHomeNotice,
                 onAddSubAdmin = adminStatsViewModel::addSubAdminPhone,
                 onRemoveSubAdmin = adminStatsViewModel::removeSubAdminPhone,
+                onUploadModeBanner = { modeKey, modeLabel, bytes, mimeType, ext ->
+                  adminStatsViewModel.uploadModeBanner(
+                    modeKey = modeKey,
+                    modeLabel = modeLabel,
+                    bytes = bytes,
+                    mimeType = mimeType,
+                    extension = ext,
+                    onUploaded = { url ->
+                      matchesViewModel.applyModeBannerUrl(modeKey, url)
+                    },
+                  )
+                },
+                onCopiedFeedback = { msg ->
+                  scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+                onSaveRoomAndNotify = { id, roomId, roomPassword, setLiveNow, showPublicly ->
+                  adminStatsViewModel.saveRoomAndNotify(
+                    tournamentId = id,
+                    roomId = roomId,
+                    roomPassword = roomPassword,
+                    setLiveNow = setLiveNow,
+                    showPublicly = showPublicly,
+                    onSuccess = { matchesViewModel.refresh(silent = true) },
+                  )
+                },
+                onCloseRoomNotify = adminStatsViewModel::closeRoomNotify,
+                onOpenRecordResult = adminStatsViewModel::openRecordResult,
+                onCloseRecordResult = adminStatsViewModel::closeRecordResult,
+                onStagePlayerResult = adminStatsViewModel::stagePlayerResult,
+                onSetMarkCompleted = adminStatsViewModel::setMarkCompleted,
+                onAddDummyPlayer = adminStatsViewModel::addDummyPlayer,
+                onRemoveDummyPlayer = adminStatsViewModel::removeDummyPlayer,
+                onSaveAllStagedResults = { tournament ->
+                  adminStatsViewModel.saveAllStagedResults(
+                    tournament = tournament,
+                    onSuccess = { matchesViewModel.refresh(silent = true) },
+                  )
+                },
                 onBack = {
                   adminStatsViewModel.lockAdmin()
                   navController.popBackStack()
@@ -947,14 +1135,61 @@ fun SurviveTimeRoot(
     )
   }
 
-  TournamentDetailBottomSheet(
+  val handleConfirmAndJoin = {
+    matchesViewModel.joinTournamentFromConfirmSheet(
+      walletBalance = authState.profile?.wallet_balance ?: 0.0,
+      onSyncAfterJoin = { joinedTournament, remainingBalance ->
+        authViewModel.applyOptimisticBalanceAfterJoin(remainingBalance)
+        coroutineScope {
+          val profileJob = async { authViewModel.refreshProfileNow() }
+          val walletJob = async {
+            walletViewModel.refreshWalletAfterJoin(
+              userId = authState.userId,
+              tournamentId = joinedTournament.resolvedId(),
+              tournamentMode = joinedTournament.mode,
+              entryFee = joinedTournament.entry_fee,
+              balanceAfter = remainingBalance,
+              matchStartIso = joinedTournament.effectiveStartRaw,
+            )
+          }
+          profileJob.await()
+          walletJob.await()
+        }
+        scope.launch { snackbarHostState.showSnackbar("Joined match! Added to My Matches.") }
+      },
+    )
+  }
+
+  TournamentDetailsFullScreenDialog(
     state = matchesState,
-    onCloseTournament = matchesViewModel::closeTournamentDetails,
-    onJoinTournament = { matchesViewModel.joinSelectedTournament() },
+    currentUserId = authState.userId,
+    profileId = authState.profile?.id,
+    playerIgn = playerIgn,
+    walletBalance = authState.profile?.wallet_balance ?: 0.0,
+    adminRulesText = adminStatsState.tournamentRulesText,
+    onEnsureLiveDetailsLoaded = matchesViewModel::ensureTournamentDetailsLoaded,
+    onRetryLoadDetails = matchesViewModel::refreshSelectedTournamentDetails,
+    onClose = matchesViewModel::closeTournamentDetails,
+    onOpenConfirmJoin = matchesViewModel::openConfirmJoinSheet,
+    onDismissConfirmJoin = matchesViewModel::closeConfirmJoinSheet,
+    onConfirmAndJoin = handleConfirmAndJoin,
     onShowFeedback = { msg ->
       scope.launch { snackbarHostState.showSnackbar(msg) }
     },
   )
+
+  val cardConfirmTournament = matchesState.confirmingJoinTournament
+  if (matchesState.selectedTournament == null && cardConfirmTournament != null) {
+    ConfirmMatchEntryBottomSheet(
+      tournament = cardConfirmTournament,
+      playerIgn = playerIgn,
+      walletBalance = authState.profile?.wallet_balance ?: 0.0,
+      isJoining = matchesState.isJoining,
+      errorMessage = matchesState.joinSheetError,
+      onConfirmJoin = handleConfirmAndJoin,
+      onDismiss = matchesViewModel::closeConfirmJoinSheet,
+    )
+  }
 }
 
 @Composable

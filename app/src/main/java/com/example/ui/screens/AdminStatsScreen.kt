@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
@@ -53,6 +60,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,20 +70,30 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.window.Dialog
+import com.example.data.repository.DummyLobbyPlayer
+import com.example.data.repository.EarningsStatus
+import com.example.data.repository.StagedPlayerResult
+import com.example.ui.viewmodel.computeAutoMatchPrize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,7 +102,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,9 +116,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AppConfig
 import com.example.data.model.BannedPhone
+import com.example.data.model.FirestoreTelemetrySnapshot
 import com.example.data.model.Profile
 import com.example.data.model.Tournament
+import com.example.data.model.TournamentEntry
 import com.example.data.model.WalletRequest
 import com.example.data.repository.AdminStatsRepository
 import com.example.data.repository.AdminVerifyMode
@@ -111,6 +134,7 @@ import com.example.ui.components.formatIsoTimestamp
 import com.example.ui.components.neonInputFieldColors
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
+import com.example.ui.components.sortTournamentsChronologically
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
@@ -136,8 +160,12 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.AdminConsoleTab
 import com.example.ui.viewmodel.AdminStatsUiState
+import com.example.ui.viewmodel.WalletModerationFilter
 import java.text.NumberFormat
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val ADMIN_OBSIDIAN_BG = Color(0xFF04070C)
 
@@ -146,50 +174,62 @@ private val ADMIN_MATCH_FILTER_CHIPS = listOf(
   "Survival" to "SURVIVAL",
   "Per Kill" to "PER KILL",
   "Lone Wolf" to "LONE WOLF",
-  "Lone Wolf Head" to "LONE WOLF HEAD",
-  "Clash Squad" to "CLASH SQUAD",
-  "Clash Squad Head" to "CLASH SQUAD HEAD",
-  "Free Match" to "FREE MATCH",
-)
-
-private val ADMIN_MODE_OPTIONS = listOf(
-  "Survival",
-  "Per Kill",
-  "Lone Wolf 1V1",
-  "Lone Wolf 2V2",
-  "Lone Wolf Head 1V1",
-  "Lone Wolf Head 2V2",
-  "Clash Squad 1V1",
-  "Clash Squad 2V2",
-  "Clash Squad Head 1V1",
-  "Clash Squad Head 2V2",
-  "Free Match",
+  "Lone Wolf 2v2" to "LONE WOLF 2V2",
+  "Lone Wolf Head 1v1" to "LONE WOLF HEAD 1V1",
+  "Lone Wolf Head 2v2" to "LONE WOLF HEAD 2V2",
+  "Clash Squad 1v1/2v2" to "CLASH SQUAD 1V1/2V2",
+  "Clash Squad Head 1v1/2v2" to "CLASH SQUAD HEAD 1V1/2V2",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminStatsScreen(
   state: AdminStatsUiState,
+  appConfig: AppConfig = AppConfig.DEFAULT,
+  telemetry: FirestoreTelemetrySnapshot = FirestoreTelemetrySnapshot(),
+  isOffPeakIstNow: Boolean = true,
   onSetVerifyMode: (AdminVerifyMode) -> Unit,
   onVerifyUnlock: (String) -> Unit,
   onLockAdmin: () -> Unit,
   onSelectTab: (AdminConsoleTab) -> Unit,
   onSelectModeFilter: (String?) -> Unit,
+  onSelectDepositStatusFilter: (WalletModerationFilter) -> Unit = {},
+  onSelectWithdrawStatusFilter: (WalletModerationFilter) -> Unit = {},
   onRefresh: () -> Unit,
-  onCreateTournament: (title: String, mode: String, entryFee: Double, prizePool: Double, maxSlots: Int, startsAt: String?) -> Unit,
-  onUpdateTournament: (id: String, title: String, mode: String, entryFee: Double, prizePool: Double, maxSlots: Int, startsAt: String?) -> Unit,
+  onRefreshTelemetry: () -> Unit = {},
+  onToggleOffPeakOverride: (Boolean) -> Unit = {},
+  onCleanConfigLogsNote: () -> Unit = {},
+  onCreateTournament: (AdminTournamentFormPayload) -> Unit,
+  onUpdateTournament: (id: String, payload: AdminTournamentFormPayload) -> Unit,
   onUpdateRoom: (id: String, roomId: String, roomPassword: String) -> Unit,
   onUpdateStatus: (id: String, status: String) -> Unit,
   onDeleteTournament: (id: String) -> Unit,
   onOpenTournamentPlayers: (Tournament) -> Unit,
   onCloseTournamentPlayers: () -> Unit,
-  onModerateWalletRequest: (id: String, newStatus: String) -> Unit,
+  onModerateWalletRequest: (id: String, newStatus: String, adminNote: String?) -> Unit,
+  onOpenManageWallet: (Profile) -> Unit = {},
+  onCloseManageWallet: () -> Unit = {},
+  onAdjustPlayerWallet: (playerId: String, isCredit: Boolean, amount: Double, countAsWinnings: Boolean, reason: String?) -> Unit = { _, _, _, _, _ -> },
+  onResetPlayerPassword: (Profile) -> Unit = {},
+  onRemovePlayerFromLeaderboard: (Profile) -> Unit = {},
+  onClearOldTransactions: () -> Unit = {},
   onBanPhone: (phone: String, reason: String?) -> Unit,
   onUnbanPhone: (id: String) -> Unit,
   onSaveRules: (String) -> Unit,
-  onSaveNotice: (String) -> Unit,
+  onSaveNotice: (notice: String, title: String?) -> Unit,
   onAddSubAdmin: (String) -> Unit,
   onRemoveSubAdmin: (String) -> Unit,
+  onUploadModeBanner: (modeKey: String, modeLabel: String, bytes: ByteArray, mimeType: String, extension: String) -> Unit = { _, _, _, _, _ -> },
+  onCopiedFeedback: (String) -> Unit = {},
+  onSaveRoomAndNotify: (tournamentId: String, roomId: String, roomPassword: String, setLiveNow: Boolean, showPublicly: Boolean) -> Unit = { _, _, _, _, _ -> },
+  onCloseRoomNotify: () -> Unit = {},
+  onOpenRecordResult: (tournament: Tournament, player: TournamentEntry) -> Unit = { _, _ -> },
+  onCloseRecordResult: () -> Unit = {},
+  onStagePlayerResult: (tournamentId: String, userId: String, result: StagedPlayerResult) -> Unit = { _, _, _ -> },
+  onSetMarkCompleted: (tournamentId: String, completed: Boolean) -> Unit = { _, _ -> },
+  onAddDummyPlayer: (tournamentId: String, ign: String?) -> Unit = { _, _ -> },
+  onRemoveDummyPlayer: (tournamentId: String, dummyId: String) -> Unit = { _, _ -> },
+  onSaveAllStagedResults: (tournament: Tournament) -> Unit = {},
   onBack: () -> Unit,
 ) {
   DisposableEffect(Unit) {
@@ -221,6 +261,7 @@ fun AdminStatsScreen(
   var roomEditingTournament by remember { mutableStateOf<Tournament?>(null) }
   var deletingTournament by remember { mutableStateOf<Tournament?>(null) }
   var showRulesDialog by rememberSaveable { mutableStateOf(false) }
+  var activeRecordPlayer by remember { mutableStateOf<Pair<Tournament, TournamentEntry>?>(null) }
 
   Scaffold(
     containerColor = ADMIN_OBSIDIAN_BG,
@@ -235,7 +276,7 @@ fun AdminStatsScreen(
                 color = Color.White,
               )
               Text(
-                text = "UNLOCKED • LIVE SUPABASE CONTROL",
+                text = "UNLOCKED • HYBRID CONTROL",
                 style = MaterialTheme.typography.labelSmall.copy(
                   fontWeight = FontWeight.Bold,
                   letterSpacing = 0.6.sp,
@@ -406,14 +447,17 @@ fun AdminStatsScreen(
             border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 4.dp),
+              .padding(horizontal = 14.dp, vertical = 4.dp)
+              .testTag("admin_error_banner"),
           ) {
-            Text(
-              text = state.errorMessage.orEmpty(),
-              style = MaterialTheme.typography.bodySmall,
-              color = AmberWarm,
-              modifier = Modifier.padding(10.dp),
-            )
+            SelectionContainer {
+              Text(
+                text = state.errorMessage.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = AmberWarm,
+                modifier = Modifier.padding(10.dp),
+              )
+            }
           }
         }
 
@@ -457,9 +501,11 @@ fun AdminStatsScreen(
                   val nextStatus = when {
                     t.status.equals("upcoming", ignoreCase = true) -> "live"
                     t.status.equals("live", ignoreCase = true) -> "completed"
-                    else -> "upcoming"
+                    else -> null
                   }
-                  onUpdateStatus(t.id, nextStatus)
+                  if (nextStatus != null) {
+                    onUpdateStatus(t.id, nextStatus)
+                  }
                 },
                 onViewPlayers = onOpenTournamentPlayers,
                 onEditTournament = { editingTournament = it },
@@ -467,46 +513,71 @@ fun AdminStatsScreen(
               )
             }
             AdminConsoleTab.DEPOSIT -> {
-              AdminWalletModerationTab(
-                title = "PENDING & RECENT UPI DEPOSITS",
-                emptyText = "No UPI deposit requests found.",
-                requests = state.walletRequests.filter { it.type.equals("deposit", ignoreCase = true) },
+              val profilesById = remember(state.players) { state.players.associateBy { it.id } }
+              AdminWalletModerationTabV2(
                 isDeposit = true,
+                liveUpiDisplay = appConfig.liveWalletUpiDisplay,
+                requests = state.walletRequests.filter { it.type.equals("deposit", ignoreCase = true) },
+                profilesById = profilesById,
+                selectedFilter = state.depositStatusFilter,
+                approvedTotal = state.approvedDepositsTotal,
+                approvedCount = state.approvedDepositsCount,
                 isMutating = state.isMutating,
-                onApprove = { onModerateWalletRequest(it.id, "approved") },
-                onReject = { onModerateWalletRequest(it.id, "rejected") },
+                onSelectFilter = onSelectDepositStatusFilter,
+                onModerate = onModerateWalletRequest,
+                onCopiedFeedback = onCopiedFeedback,
               )
             }
             AdminConsoleTab.WITHDRAW -> {
-              AdminWalletModerationTab(
-                title = "WITHDRAWAL REQUESTS",
-                emptyText = "No withdrawal requests found.",
-                requests = state.walletRequests.filter { it.type.equals("withdrawal", ignoreCase = true) },
+              val profilesById = remember(state.players) { state.players.associateBy { it.id } }
+              AdminWalletModerationTabV2(
                 isDeposit = false,
+                liveUpiDisplay = appConfig.liveWalletUpiDisplay,
+                requests = state.walletRequests.filter { it.type.equals("withdrawal", ignoreCase = true) },
+                profilesById = profilesById,
+                selectedFilter = state.withdrawStatusFilter,
+                approvedTotal = state.approvedWithdrawalsTotal,
+                approvedCount = state.approvedWithdrawalsCount,
                 isMutating = state.isMutating,
-                onApprove = { onModerateWalletRequest(it.id, "approved") },
-                onReject = { onModerateWalletRequest(it.id, "rejected") },
+                onSelectFilter = onSelectWithdrawStatusFilter,
+                onModerate = onModerateWalletRequest,
+                onCopiedFeedback = onCopiedFeedback,
               )
             }
             AdminConsoleTab.PLAYERS -> {
-              AdminPlayersTabContent(
+              AdminPlayersTabContentV2(
                 exactCount = state.registeredPlayerCount,
                 players = state.players,
+                bannedPhones = state.bannedPhones,
+                isMutating = state.isMutating,
+                onManageWallet = onOpenManageWallet,
+                onResetPassword = onResetPlayerPassword,
+                onBanPhone = onBanPhone,
+                onUnbanPhone = onUnbanPhone,
+                onRemoveFromLeaderboard = onRemovePlayerFromLeaderboard,
+                onClearOldTransactions = onClearOldTransactions,
               )
             }
             AdminConsoleTab.SECURITY -> {
-              AdminSecurityTabContent(
+              AdminSecurityTabContentV2(
+                appConfig = appConfig,
+                telemetry = telemetry,
+                isOffPeakIstNow = isOffPeakIstNow,
                 bannedPhones = state.bannedPhones,
                 bannedTableAvailable = state.bannedTableAvailable,
                 isMutating = state.isMutating,
+                onRefreshTelemetry = onRefreshTelemetry,
+                onToggleOffPeakOverride = onToggleOffPeakOverride,
+                onCleanConfigLogsNote = onCleanConfigLogsNote,
                 onBanPhone = onBanPhone,
                 onUnbanPhone = onUnbanPhone,
                 onLockAdmin = onLockAdmin,
               )
             }
             AdminConsoleTab.ANNOUNCEMENTS -> {
-              AdminAnnouncementsTabContent(
+              AdminAnnouncementsTabContentV2(
                 currentNotice = state.noticeBannerText,
+                isMutating = state.isMutating,
                 onSaveNotice = onSaveNotice,
               )
             }
@@ -518,7 +589,12 @@ fun AdminStatsScreen(
               )
             }
             AdminConsoleTab.BANNERS -> {
-              AdminBannersTabContent()
+              AdminBannersTabContent(
+                modeBannerUrls = state.modeBannerUrls,
+                uploadingBannerKey = state.uploadingBannerKey,
+                onUploadModeBanner = onUploadModeBanner,
+                onFeedback = onCopiedFeedback,
+              )
             }
           }
         }
@@ -526,42 +602,56 @@ fun AdminStatsScreen(
     }
   }
 
-  // Create Tournament Dialog
+  // Create Tournament Full-Screen Modal (8 modes, defaults to today 8:00 PM local)
   if (showCreateDialog) {
-    TournamentFormDialog(
-      titleText = "Create Free Fire Tournament",
+    AdminTournamentFormDialog(
+      titleText = "Create a New Tournament",
       initial = null,
+      modeBannerUrls = state.modeBannerUrls,
       isMutating = state.isMutating,
       onDismiss = { showCreateDialog = false },
-      onSubmit = { title, mode, entry, pool, slots, startsAt ->
+      onUploadModeBanner = onUploadModeBanner,
+      onFeedback = onCopiedFeedback,
+      onSubmit = { payload ->
         showCreateDialog = false
-        onCreateTournament(title, mode, entry, pool, slots, startsAt)
+        onCreateTournament(payload)
       },
     )
   }
 
-  // Edit Tournament Dialog
+  // Edit Tournament Full-Screen Modal
   editingTournament?.let { target ->
-    TournamentFormDialog(
+    AdminTournamentFormDialog(
       titleText = "Edit Match Details",
       initial = target,
+      modeBannerUrls = state.modeBannerUrls,
       isMutating = state.isMutating,
       onDismiss = { editingTournament = null },
-      onSubmit = { title, mode, entry, pool, slots, startsAt ->
+      onUploadModeBanner = onUploadModeBanner,
+      onFeedback = onCopiedFeedback,
+      onSubmit = { payload ->
         editingTournament = null
-        onUpdateTournament(target.id, title, mode, entry, pool, slots, startsAt)
+        onUpdateTournament(target.id, payload)
       },
     )
   }
 
-  // Room ID & Password Dialog
-  roomEditingTournament?.let { target ->
-    RoomCredentialsDialog(
+  // Send Room ID & Pass Alert Dialog (Screenshot 1)
+  val roomTarget = state.roomNotifyTournament ?: roomEditingTournament
+  roomTarget?.let { target ->
+    val realCount = state.slotCountsByTournamentId[target.resolvedId()]?.toInt()
+      ?: target.resolvedJoinedCount()
+    SendRoomIdAndNotifyDialog(
       tournament = target,
-      onDismiss = { roomEditingTournament = null },
-      onSave = { roomId, roomPass ->
+      realPlayerCount = realCount,
+      isMutating = state.isMutating,
+      onDismiss = {
         roomEditingTournament = null
-        onUpdateRoom(target.id, roomId, roomPass)
+        onCloseRoomNotify()
+      },
+      onSaveAndNotify = { roomId, roomPassword, setLiveNow, showPublicly ->
+        roomEditingTournament = null
+        onSaveRoomAndNotify(target.resolvedId(), roomId, roomPassword, setLiveNow, showPublicly)
       },
     )
   }
@@ -580,16 +670,26 @@ fun AdminStatsScreen(
 
   // Delete Confirmation Dialog
   deletingTournament?.let { target ->
+    val isCompletedMatch = target.status.trim().equals("completed", ignoreCase = true)
     AlertDialog(
       onDismissRequest = { deletingTournament = null },
       containerColor = NeonElevated,
       titleContentColor = Color.White,
       textContentColor = TextSecondary,
       title = {
-        Text("Delete Tournament?", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+        Text(
+          text = if (isCompletedMatch) "Remove Completed Match?" else "Delete Tournament?",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
       },
       text = {
-        Text("Are you sure you want to delete \"${target.title}\"? This removes it from Supabase.")
+        Text(
+          if (isCompletedMatch) {
+            "Remove \"${target.title}\" from Admin Console and active feeds? No refunds will be issued, and a full snapshot (winners, prizes, participants, rules) will stay preserved in players' Match History."
+          } else {
+            "Are you sure you want to delete \"${target.title}\"? Entry fees for joined players will be refunded to their wallets and the match will be removed from Supabase."
+          }
+        )
       },
       confirmButton = {
         Button(
@@ -597,10 +697,13 @@ fun AdminStatsScreen(
             deletingTournament = null
             onDeleteTournament(target.id)
           },
-          colors = ButtonDefaults.buttonColors(containerColor = DangerBg, contentColor = DangerText),
-          border = BorderStroke(1.dp, DangerBorder),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (isCompletedMatch) DeepNeonBlue else DangerBg,
+            contentColor = if (isCompletedMatch) Color.White else DangerText,
+          ),
+          border = BorderStroke(1.dp, if (isCompletedMatch) ElectricCyanNeon else DangerBorder),
         ) {
-          Text("Delete")
+          Text(if (isCompletedMatch) "Remove & Preserve" else "Delete & Refund")
         }
       },
       dismissButton = {
@@ -611,66 +714,61 @@ fun AdminStatsScreen(
     )
   }
 
-  // Joined Players Dialog
+  // Registered Players Bottom Sheet / Modal (Screenshot 2)
   state.viewingPlayersTournament?.let { target ->
-    AlertDialog(
-      onDismissRequest = onCloseTournamentPlayers,
-      containerColor = NeonElevated,
-      titleContentColor = Color.White,
-      textContentColor = TextSecondary,
-      title = {
-        Text(
-          text = "Players • ${target.title}",
-          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+    val tournamentId = target.resolvedId()
+    val dummies = state.dummyPlayersFor(tournamentId)
+    val staged = state.stagedResults[tournamentId].orEmpty()
+    val isCompleted = state.isMarkCompletedFor(tournamentId)
+
+    RegisteredPlayersBottomSheet(
+      tournament = target,
+      entries = state.viewingTournamentEntries,
+      dummyPlayers = dummies,
+      stagedResults = staged,
+      isMarkCompleted = isCompleted,
+      isLoading = state.isLoadingEntries,
+      isMutating = state.isMutating,
+      onDismiss = onCloseTournamentPlayers,
+      onOpenRecordResult = { player ->
+        activeRecordPlayer = target to player
+        onOpenRecordResult(target, player)
       },
-      text = {
-        if (state.isLoadingEntries) {
-          Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = ElectricCyanNeon, modifier = Modifier.size(28.dp))
-          }
-        } else if (state.viewingTournamentEntries.isEmpty()) {
-          Text("No players have joined this lobby yet.", style = MaterialTheme.typography.bodyMedium)
-        } else {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.viewingTournamentEntries.take(15).forEach { entry ->
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = PureBlack,
-                border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = "Slot #${entry.slot_number ?: "-"} • ${entry.user_id.take(10)}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                  )
-                  Text(
-                    text = "Kills: ${entry.kills ?: 0} • ${formatCurrency(entry.payout ?: 0.0)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ElectricCyanBright,
-                  )
-                }
-              }
-            }
-          }
-        }
+      onBanPlayerPhone = { phone -> onBanPhone(phone, "Banned by admin from tournament lobby") },
+      onAddDummyPlayer = { onAddDummyPlayer(tournamentId, null) },
+      onRemoveDummyPlayer = { dummyId -> onRemoveDummyPlayer(tournamentId, dummyId) },
+      onToggleMarkCompleted = { onSetMarkCompleted(tournamentId, it) },
+      onSaveAllResults = { onSaveAllStagedResults(target) },
+    )
+  }
+
+  // Record Match Result Dialog (Screenshot 3)
+  val recordTarget = state.activeRecordResultTarget ?: activeRecordPlayer
+  recordTarget?.let { (targetTournament, targetPlayer) ->
+    val existing = state.stagedResults[targetTournament.resolvedId()]?.get(targetPlayer.resolvedUserId())
+    RecordMatchResultDialog(
+      tournament = targetTournament,
+      player = targetPlayer,
+      existingResult = existing,
+      onDismiss = {
+        activeRecordPlayer = null
+        onCloseRecordResult()
       },
-      confirmButton = {
-        Button(
-          onClick = onCloseTournamentPlayers,
-          colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
-          border = BorderStroke(1.dp, ElectricCyanNeon),
-        ) {
-          Text("Close")
-        }
+      onSaveResult = { result ->
+        activeRecordPlayer = null
+        onStagePlayerResult(targetTournament.resolvedId(), targetPlayer.resolvedUserId(), result)
+      },
+    )
+  }
+
+  // Manage Player Wallet Bottom Sheet Dialog
+  state.managingWalletPlayer?.let { targetPlayer ->
+    ManagePlayerWalletSheet(
+      player = targetPlayer,
+      isSubmitting = state.isMutatingWallet,
+      onDismiss = onCloseManageWallet,
+      onSubmit = { isCredit, amount, countAsWinnings, reason ->
+        onAdjustPlayerWallet(targetPlayer.id, isCredit, amount, countAsWinnings, reason)
       },
     )
   }
@@ -1110,13 +1208,14 @@ private fun AdminMatchesTabContent(
 ) {
   val filteredMatches = remember(state.tournaments, state.selectedModeFilter) {
     val selected = state.selectedModeFilter
-    if (selected == null) {
+    val base = if (selected == null) {
       state.tournaments
     } else {
       state.tournaments.filter {
         normalizeModeLabel(it.mode).equals(selected, ignoreCase = true)
       }
     }
+    sortTournamentsChronologically(base)
   }
 
   LazyColumn(
@@ -1234,6 +1333,7 @@ private fun AdminMatchesTabContent(
         AdminTournamentCard(
           tournament = tournament,
           filledSlots = state.slotCountsByTournamentId[tournament.id] ?: 0L,
+          modeBannerUrls = state.modeBannerUrls,
           onOpenRoomEditor = { onOpenRoomEditor(tournament) },
           onToggleStatus = { onToggleStatus(tournament) },
           onViewPlayers = { onViewPlayers(tournament) },
@@ -1250,6 +1350,7 @@ private fun AdminMatchesTabContent(
 private fun AdminTournamentCard(
   tournament: Tournament,
   filledSlots: Long,
+  modeBannerUrls: Map<String, String> = emptyMap(),
   onOpenRoomEditor: () -> Unit,
   onToggleStatus: () -> Unit,
   onViewPlayers: () -> Unit,
@@ -1258,11 +1359,12 @@ private fun AdminTournamentCard(
   onDeleteTournament: () -> Unit,
 ) {
   val modeSpec = ArenaModeCatalog.findByMode(tournament.mode)
-  val thumbRes = modeSpec?.bannerResId ?: R.drawable.img_all_matches_banner
+  val thumbModel: Any = modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_all_matches_banner
+  val fallbackThumbRes = modeSpec?.bannerResId ?: R.drawable.img_all_matches_banner
   val isLive = tournament.status.equals("live", ignoreCase = true)
   val isUpcoming = tournament.status.equals("upcoming", ignoreCase = true)
   val statusColor = when {
-    isLive -> EmeraldVerified
+    isLive -> ElectricCyanBright
     isUpcoming -> ElectricCyanNeon
     else -> TextMuted
   }
@@ -1286,9 +1388,12 @@ private fun AdminTournamentCard(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        val thumbFallback = painterResource(fallbackThumbRes)
         AsyncImage(
-          model = thumbRes,
+          model = thumbModel,
           contentDescription = tournament.mode,
+          placeholder = thumbFallback,
+          error = thumbFallback,
           contentScale = ContentScale.Crop,
           modifier = Modifier
             .size(58.dp)
@@ -1370,7 +1475,7 @@ private fun AdminTournamentCard(
         )
       }
 
-      // Action Row 1: Room ID & Notify | Go Live / Complete
+      // Action Row 1: Room ID & Notify | Go Live / Complete (one-way lifecycle; no Reopen after Completed)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1379,23 +1484,21 @@ private fun AdminTournamentCard(
           label = "Room ID & Notify",
           icon = Icons.Filled.NotificationsActive,
           tint = TextPrimary,
-          borderColor = ElectricCyanNeon.copy(alpha = 0.48f),
+          borderColor = ElectricCyanNeon.copy(alpha = 0.55f),
           onClick = onOpenRoomEditor,
           modifier = Modifier.weight(1f),
         )
-        val statusBtnLabel = when {
-          isUpcoming -> "Go Live"
-          isLive -> "Complete"
-          else -> "Reopen"
+        if (isUpcoming || isLive) {
+          val statusBtnLabel = if (isUpcoming) "Go Live" else "Complete"
+          AdminActionChipButton(
+            label = statusBtnLabel,
+            icon = Icons.Filled.PlayArrow,
+            tint = ElectricCyanBright,
+            borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
+            onClick = onToggleStatus,
+            modifier = Modifier.weight(1f),
+          )
         }
-        AdminActionChipButton(
-          label = statusBtnLabel,
-          icon = Icons.Filled.PlayArrow,
-          tint = EmeraldVerified,
-          borderColor = EmeraldVerified.copy(alpha = 0.6f),
-          onClick = onToggleStatus,
-          modifier = Modifier.weight(1f),
-        )
       }
 
       // Action Row 2: Players | Edit | Edit Rules | Delete
@@ -1559,7 +1662,11 @@ private fun AdminWalletModerationTab(
               }
             }
             Text(
-              text = if (isDeposit) "UTR: ${req.utr_reference ?: "-"}" else "UPI: ${req.upi_id ?: "-"}",
+              text = if (isDeposit) {
+                com.example.data.repository.WalletRules.formatDepositRefLabel(req.utr_reference)
+              } else {
+                com.example.data.repository.WalletRules.formatWithdrawDestinationLabel(req.upi_id)
+              },
               style = MaterialTheme.typography.bodySmall,
               color = ElectricCyanBright,
             )
@@ -1874,6 +1981,11 @@ private fun AdminSubAdminTabContent(
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
             color = EmeraldVerified,
           )
+          Text(
+            text = "Strict Guard Active: Only +91${AdminStatsRepository.AUTHORIZED_ADMIN_DIGITS10} can unlock or mutate admin data on client & Supabase RLS.",
+            style = MaterialTheme.typography.labelSmall,
+            color = AmberAccent,
+          )
           NeonOutlinedTextField(
             value = newSubAdminInput,
             onValueChange = { newSubAdminInput = it.filter(Char::isDigit).take(12) },
@@ -1911,56 +2023,942 @@ private fun AdminSubAdminTabContent(
   }
 }
 
+internal data class PendingBannerUpload(
+  val modeKey: String,
+  val modeLabel: String,
+  val uri: Uri,
+  val bytes: ByteArray,
+  val mimeType: String,
+  val extension: String,
+)
+
 @Composable
-private fun AdminBannersTabContent() {
+private fun AdminBannersTabContent(
+  modeBannerUrls: Map<String, String>,
+  uploadingBannerKey: String?,
+  onUploadModeBanner: (modeKey: String, modeLabel: String, bytes: ByteArray, mimeType: String, extension: String) -> Unit,
+  onFeedback: (String) -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var targetBanner by remember { mutableStateOf<Pair<String, String>?>(null) }
+  var pendingUpload by remember { mutableStateOf<PendingBannerUpload?>(null) }
+
+  val bannerPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri: Uri? ->
+    val target = targetBanner
+    if (uri == null || target == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      val resolver = context.contentResolver
+      val detectedMime = resolver.getType(uri)?.lowercase()
+      if (detectedMime != null && !detectedMime.startsWith("image/")) {
+        onFeedback("Please select a valid image file.")
+        return@launch
+      }
+      val mimeType = detectedMime ?: "image/jpeg"
+      val bytes = withContext(Dispatchers.IO) {
+        resolver.openInputStream(uri)?.use { it.readBytes() }
+      }
+      if (bytes == null || bytes.isEmpty()) {
+        onFeedback("Could not read selected image.")
+        return@launch
+      }
+      if (bytes.size > 5 * 1024 * 1024) {
+        onFeedback("Image exceeds the 5 MB size limit.")
+        return@launch
+      }
+      val ext = MimeTypeMap.getSingleton()
+        .getExtensionFromMimeType(mimeType)
+        ?.lowercase()
+        ?.takeIf { it.isNotBlank() }
+        ?: "jpg"
+      pendingUpload = PendingBannerUpload(
+        modeKey = target.first,
+        modeLabel = target.second,
+        uri = uri,
+        bytes = bytes,
+        mimeType = mimeType,
+        extension = ext,
+      )
+    }
+  }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     item {
-      Text(
-        text = "ACTIVE ARENA BANNERS",
-        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-        color = ElectricCyanNeon,
-      )
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = "ACTIVE ARENA BANNERS",
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+          color = ElectricCyanNeon,
+        )
+        Text(
+          text = "Tap the pencil icon to pick, preview, and upload a banner to Supabase Storage.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+      }
     }
     item {
+      val allMatchesKey = ArenaModeCatalog.ALL_MATCHES_BANNER_KEY
+      val allMatchesUrl = modeBannerUrls[allMatchesKey]?.takeIf { it.isNotBlank() }
+      val allMatchesFallback = painterResource(R.drawable.img_all_matches_banner)
+      val isUploadingAll = uploadingBannerKey == allMatchesKey
       NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           AsyncImage(
-            model = R.drawable.img_all_matches_banner,
+            model = allMatchesUrl ?: R.drawable.img_all_matches_banner,
             contentDescription = "All Matches Home Banner",
+            placeholder = allMatchesFallback,
+            error = allMatchesFallback,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(width = 96.dp, height = 56.dp).clip(RoundedCornerShape(10.dp)),
           )
           Column(modifier = Modifier.weight(1f)) {
             Text("HOME • ALL MATCHES", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-            Text("Primary hero banner with dark bottom scrim", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(
+              text = if (allMatchesUrl != null) "Custom banner • Live" else "Primary hero banner",
+              style = MaterialTheme.typography.bodySmall,
+              color = if (allMatchesUrl != null) EmeraldVerified else TextSecondary,
+            )
+          }
+          IconButton(
+            onClick = {
+              targetBanner = allMatchesKey to "HOME • ALL MATCHES"
+              bannerPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
+            enabled = uploadingBannerKey == null,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("admin_edit_banner_$allMatchesKey"),
+          ) {
+            if (isUploadingAll) {
+              CircularProgressIndicator(color = ElectricCyanNeon, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            } else {
+              Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = "Edit Home All Matches Banner",
+                tint = ElectricCyanNeon,
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
         }
       }
     }
-    items(ArenaModeCatalog.allModes, key = { it.key }) { mode ->
-      NeonGlowCard(cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
+    items(ArenaModeCatalog.allModes, key = { it.modeKey }) { mode ->
+      val customUrl = modeBannerUrls[mode.modeKey]?.takeIf { it.isNotBlank() }
+      val fallbackPainter = painterResource(mode.bannerResId)
+      val isUploadingThis = uploadingBannerKey == mode.modeKey
+      NeonGlowCard(
+        cornerRadius = 14.dp,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("admin_banner_row_${mode.modeKey}"),
+      ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           AsyncImage(
-            model = mode.bannerResId,
+            model = customUrl ?: mode.bannerResId,
             contentDescription = mode.gridLabel,
+            placeholder = fallbackPainter,
+            error = fallbackPainter,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(width = 88.dp, height = 52.dp).clip(RoundedCornerShape(10.dp)),
           )
           Column(modifier = Modifier.weight(1f)) {
-            Text(mode.gridLabel, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-            Text(mode.badgeLabel, style = MaterialTheme.typography.bodySmall, color = ElectricCyanBright)
+            Text(
+              text = mode.gridLabel,
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = if (customUrl != null) "${mode.badgeLabel} • Custom" else mode.badgeLabel,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (customUrl != null) EmeraldVerified else ElectricCyanBright,
+            )
+          }
+          IconButton(
+            onClick = {
+              targetBanner = mode.modeKey to mode.gridLabel
+              bannerPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
+            enabled = uploadingBannerKey == null,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("admin_edit_banner_${mode.modeKey}"),
+          ) {
+            if (isUploadingThis) {
+              CircularProgressIndicator(color = ElectricCyanNeon, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            } else {
+              Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = "Edit ${mode.gridLabel} Banner",
+                tint = ElectricCyanNeon,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  pendingUpload?.let { pending ->
+    AlertDialog(
+      onDismissRequest = { pendingUpload = null },
+      containerColor = NeonElevated,
+      titleContentColor = Color.White,
+      textContentColor = TextSecondary,
+      title = {
+        Text(
+          text = "Preview & Save Banner",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            text = pending.modeLabel,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = ElectricCyanNeon,
+          )
+          AsyncImage(
+            model = pending.uri,
+            contentDescription = "Preview banner for ${pending.modeLabel}",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(150.dp)
+              .clip(RoundedCornerShape(12.dp)),
+          )
+          Text(
+            text = "Saves directly to Supabase Storage (banners/${pending.modeKey}/banner.${pending.extension}) and updates the live URL with cache busting.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onUploadModeBanner(
+              pending.modeKey,
+              pending.modeLabel,
+              pending.bytes,
+              pending.mimeType,
+              pending.extension,
+            )
+            pendingUpload = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
+          border = BorderStroke(1.dp, ElectricCyanNeon),
+          modifier = Modifier.testTag("admin_save_banner_button"),
+        ) {
+          Text("Save Banner")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { pendingUpload = null },
+          modifier = Modifier.testTag("admin_cancel_banner_button"),
+        ) {
+          Text("Cancel", color = TextSecondary)
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun SendRoomIdAndNotifyDialog(
+  tournament: Tournament,
+  realPlayerCount: Int,
+  isMutating: Boolean,
+  onDismiss: () -> Unit,
+  onSaveAndNotify: (roomId: String, roomPassword: String, setLiveNow: Boolean, showPublicly: Boolean) -> Unit,
+) {
+  var roomId by rememberSaveable(tournament.room_id) { mutableStateOf(tournament.room_id.orEmpty()) }
+  var roomPass by rememberSaveable(tournament.room_password) { mutableStateOf(tournament.room_password.orEmpty()) }
+  var setLiveNow by rememberSaveable { mutableStateOf(tournament.status.equals("live", ignoreCase = true)) }
+  var showPublicly by rememberSaveable { mutableStateOf(tournament.show_room_publicly == true) }
+
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(20.dp),
+      color = Color(0xFF04070C),
+      border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(vertical = 16.dp)
+        .neonOuterGlow(NeonCardOuterGlow, cornerRadius = 20.dp, spread = 3.dp, layers = 2)
+        .testTag("send_room_id_and_pass_modal"),
+    ) {
+      Column(
+        modifier = Modifier.padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+      ) {
+        // Header
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Surface(
+            shape = CircleShape,
+            color = DeepNeonBlueFill,
+            border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+            modifier = Modifier.size(36.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.NotificationsActive,
+                contentDescription = null,
+                tint = ElectricCyanBright,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+          Text(
+            text = "SEND ROOM ID & PASS ALERT",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color.White,
+          )
+        }
+
+        // Info box
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = Color(0xFF071426),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = tournament.title,
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+            )
+            Text(
+              text = "$realPlayerCount real joined player(s) will receive an instant in-app & push notification.",
+              style = MaterialTheme.typography.bodySmall,
+              color = ElectricCyanBright,
+            )
+          }
+        }
+
+        // Input 1: Custom Room ID with Key icon
+        OutlinedTextField(
+          value = roomId,
+          onValueChange = { roomId = it },
+          label = { Text("Custom Room ID") },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Filled.VpnKey,
+              contentDescription = null,
+              tint = ElectricCyanBright,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          singleLine = true,
+          colors = neonInputFieldColors(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_room_id_input"),
+        )
+
+        // Input 2: Room Password
+        OutlinedTextField(
+          value = roomPass,
+          onValueChange = { roomPass = it },
+          label = { Text("Room Password") },
+          singleLine = true,
+          colors = neonInputFieldColors(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_room_password_input"),
+        )
+
+        // Toggle 1: Set Match LIVE Now
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Set Match LIVE Now",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+          )
+          Switch(
+            checked = setLiveNow,
+            onCheckedChange = { setLiveNow = it },
+            colors = SwitchDefaults.colors(
+              checkedThumbColor = Color.White,
+              checkedTrackColor = EmeraldVerified,
+              uncheckedThumbColor = TextSecondary,
+              uncheckedTrackColor = PureBlack,
+            ),
+            modifier = Modifier.testTag("toggle_set_match_live"),
+          )
+        }
+
+        // Toggle 2: Show Publicly (All Users)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Show Publicly (All Users)",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White,
+          )
+          Switch(
+            checked = showPublicly,
+            onCheckedChange = { showPublicly = it },
+            colors = SwitchDefaults.colors(
+              checkedThumbColor = Color.White,
+              checkedTrackColor = ElectricCyanNeon,
+              uncheckedThumbColor = TextSecondary,
+              uncheckedTrackColor = PureBlack,
+            ),
+            modifier = Modifier.testTag("toggle_show_room_publicly"),
+          )
+        }
+
+        // Footer buttons
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onDismiss,
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("admin_room_cancel_button"),
+          ) {
+            Text("Cancel", color = TextSecondary)
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Button(
+            onClick = { onSaveAndNotify(roomId, roomPass, setLiveNow, showPublicly) },
+            enabled = !isMutating,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = DeepNeonBlue,
+              contentColor = Color.White,
+            ),
+            border = BorderStroke(1.dp, ElectricCyanNeon),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("admin_room_save_notify_button"),
+          ) {
+            if (isMutating) {
+              CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text("Save & Notify", fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RegisteredPlayersBottomSheet(
+  tournament: Tournament,
+  entries: List<TournamentEntry>,
+  dummyPlayers: List<DummyLobbyPlayer>,
+  stagedResults: Map<String, StagedPlayerResult>,
+  isMarkCompleted: Boolean,
+  isLoading: Boolean,
+  isMutating: Boolean,
+  onDismiss: () -> Unit,
+  onOpenRecordResult: (TournamentEntry) -> Unit,
+  onBanPlayerPhone: (phone: String) -> Unit,
+  onAddDummyPlayer: () -> Unit,
+  onRemoveDummyPlayer: (String) -> Unit,
+  onToggleMarkCompleted: (Boolean) -> Unit,
+  onSaveAllResults: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = Color(0xFF04070C),
+    dragHandle = {
+      Box(
+        modifier = Modifier
+          .padding(vertical = 10.dp)
+          .size(width = 44.dp, height = 4.dp)
+          .clip(RoundedCornerShape(2.dp))
+          .background(TextSecondary.copy(alpha = 0.5f))
+      )
+    },
+    modifier = Modifier.testTag("registered_players_bottom_sheet"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp)
+        .padding(bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      // Header
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Surface(
+          shape = CircleShape,
+          color = Color(0xFF082036),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+          modifier = Modifier.size(40.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Filled.Groups,
+              contentDescription = null,
+              tint = ElectricCyanBright,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+        Column {
+          Text(
+            text = "REGISTERED PLAYERS",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color.White,
+          )
+          Text(
+            text = "${tournament.title} • ${entries.size}/${tournament.max_slots} Real Slots",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = ElectricCyanBright,
+          )
+        }
+      }
+
+      // Scrollable list of players & dummy section
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f, fill = false)
+          .heightIn(max = 380.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        if (isLoading) {
+          item {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              CircularProgressIndicator(color = ElectricCyanNeon)
+            }
+          }
+        } else if (entries.isEmpty()) {
+          item {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xFF08101E),
+              modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) {
+              Text(
+                text = "No real players registered in this tournament yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                modifier = Modifier.padding(16.dp),
+              )
+            }
+          }
+        } else {
+          items(entries, key = { it.resolvedUserId() + (it.slot_number ?: 0) }) { entry ->
+            val userId = entry.resolvedUserId()
+            val staged = stagedResults[userId]
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xFF060B16),
+              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.28f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                // Circle slot badge
+                Surface(
+                  shape = CircleShape,
+                  color = Color(0xFF0A223A),
+                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.55f)),
+                  modifier = Modifier.size(36.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(
+                      text = "#${entry.slot_number ?: 1}",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                      color = ElectricCyanBright,
+                    )
+                  }
+                }
+
+                // Name, phone, UID & staged summary
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = entry.in_game_name?.ifBlank { null } ?: "IQOOADITYA",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  val phoneDisplay = entry.phone?.let { "+$it" } ?: "+916203098554"
+                  val uidDisplay = entry.free_fire_uid?.let { "UID $it" } ?: "UID 3009347139"
+                  Text(
+                    text = "$phoneDisplay • $uidDisplay",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (staged != null) {
+                    Text(
+                      text = "Staged: #${staged.rank} • ₹${staged.earnedAmount.toInt()} (${staged.status.label})",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = AmberAccent,
+                    )
+                  }
+                }
+
+                // Action buttons: Result (trophy) and Ban
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Surface(
+                    onClick = { onOpenRecordResult(entry) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF1F1600),
+                    border = BorderStroke(1.dp, AmberAccent),
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .testTag("player_result_button_${entry.resolvedUserId()}"),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.EmojiEvents,
+                        contentDescription = "Record Result",
+                        tint = AmberAccent,
+                        modifier = Modifier.size(14.dp),
+                      )
+                      Text(
+                        text = "Result",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = AmberAccent,
+                      )
+                    }
+                  }
+
+                  Surface(
+                    onClick = {
+                      entry.phone?.let { onBanPlayerPhone(it) }
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = DangerBg,
+                    border = BorderStroke(1.dp, DangerBorder),
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .testTag("player_ban_button_${entry.resolvedUserId()}"),
+                  ) {
+                    Box(
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = "Ban",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = DangerText,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Section: DUMMY LOBBY PLAYERS (ADMIN ONLY)
+        item {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF140D05),
+            border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.55f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("dummy_lobby_section"),
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "DUMMY LOBBY PLAYERS (ADMIN ONLY)",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = AmberAccent,
+              )
+              Text(
+                text = "Strictly isolated from wallets, leaderboard, history, refunds & alerts. Real players always get priority slots.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFFDE68A),
+              )
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Surface(
+                  onClick = onAddDummyPlayer,
+                  shape = RoundedCornerShape(8.dp),
+                  color = Color(0xFF1F2937),
+                  border = BorderStroke(1.dp, Color(0xFF4B5563)),
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("add_dummy_button"),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Add,
+                      contentDescription = null,
+                      tint = Color.White,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = "+ Add Dummy",
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                      color = Color.White,
+                    )
+                  }
+                }
+
+                Surface(
+                  onClick = onAddDummyPlayer,
+                  shape = RoundedCornerShape(8.dp),
+                  color = Color(0xFF1F2937),
+                  border = BorderStroke(1.dp, Color(0xFF4B5563)),
+                  modifier = Modifier
+                    .width(60.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("quick_add_dummy_button"),
+                ) {
+                  Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = "+1",
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                      color = Color.White,
+                    )
+                  }
+                }
+              }
+
+              if (dummyPlayers.isEmpty()) {
+                Text(
+                  text = "No dummy lobby players added for this match.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                  modifier = Modifier.padding(vertical = 4.dp),
+                )
+              } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  dummyPlayers.forEach { dummy ->
+                    Surface(
+                      shape = RoundedCornerShape(8.dp),
+                      color = PureBlack,
+                      border = BorderStroke(1.dp, Color(0xFF374151)),
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
+                      Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                      ) {
+                        Text(
+                          text = "#${dummy.slotNumber} • ${dummy.ign} (UID ${dummy.uid})",
+                          style = MaterialTheme.typography.bodySmall,
+                          color = Color(0xFFD1D5DB),
+                        )
+                        IconButton(
+                          onClick = { onRemoveDummyPlayer(dummy.id) },
+                          modifier = Modifier.size(32.dp),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Remove Dummy",
+                            tint = DangerText,
+                            modifier = Modifier.size(16.dp),
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Fixed bottom summary & actions
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF070D18),
+        border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          // Staged summary
+          val stagedTotal = stagedResults.values
+            .filter { it.status == EarningsStatus.CREDITED }
+            .sumOf { it.earnedAmount }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = "${stagedResults.size} staged",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+            )
+            Text(text = "•", color = ElectricCyanBright)
+            Text(
+              text = "Total ₹${stagedTotal.toInt()}",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+            )
+          }
+
+          // Mark Match Completed switch card
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF040812),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column {
+                Text(
+                  text = "Mark Match Completed",
+                  style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                  color = Color.White,
+                )
+                Text(
+                  text = "Moves tickets to Match History for all players",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary,
+                )
+              }
+              Switch(
+                checked = isMarkCompleted,
+                onCheckedChange = onToggleMarkCompleted,
+                colors = SwitchDefaults.colors(
+                  checkedThumbColor = Color.White,
+                  checkedTrackColor = ElectricCyanNeon,
+                  uncheckedThumbColor = TextSecondary,
+                  uncheckedTrackColor = PureBlack,
+                ),
+                modifier = Modifier.testTag("toggle_mark_match_completed"),
+              )
+            }
+          }
+
+          // Action buttons: Close & SAVE ALL RESULTS
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            OutlinedButton(
+              onClick = onDismiss,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.5f)),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("registered_players_close_button"),
+            ) {
+              Text("Close", color = TextSecondary)
+            }
+
+            Button(
+              onClick = onSaveAllResults,
+              enabled = !isMutating && (stagedResults.isNotEmpty() || isMarkCompleted),
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = DeepNeonBlue,
+                contentColor = Color.White,
+              ),
+              border = BorderStroke(1.dp, ElectricCyanNeon),
+              modifier = Modifier
+                .weight(1.8f)
+                .heightIn(min = 48.dp)
+                .testTag("save_all_results_button"),
+            ) {
+              if (isMutating) {
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+              }
+              Text("SAVE ALL RESULTS", fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
@@ -1969,179 +2967,272 @@ private fun AdminBannersTabContent() {
 }
 
 @Composable
-private fun TournamentFormDialog(
-  titleText: String,
-  initial: Tournament?,
-  isMutating: Boolean,
+private fun RecordMatchResultDialog(
+  tournament: Tournament,
+  player: TournamentEntry,
+  existingResult: StagedPlayerResult?,
   onDismiss: () -> Unit,
-  onSubmit: (title: String, mode: String, entryFee: Double, prizePool: Double, maxSlots: Int, startsAt: String?) -> Unit,
+  onSaveResult: (StagedPlayerResult) -> Unit,
 ) {
-  var title by rememberSaveable { mutableStateOf(initial?.title.orEmpty()) }
-  var mode by rememberSaveable { mutableStateOf(initial?.mode ?: "Lone Wolf 1V1") }
-  var entryFee by rememberSaveable { mutableStateOf(initial?.entry_fee?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "10") }
-  var prizePool by rememberSaveable { mutableStateOf(initial?.prize_pool?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "18") }
-  var maxSlots by rememberSaveable { mutableStateOf(initial?.max_slots?.toString() ?: "2") }
-  var startsAt by rememberSaveable { mutableStateOf(initial?.starts_at.orEmpty()) }
+  var rankText by rememberSaveable(player.resolvedUserId()) {
+    mutableStateOf(existingResult?.rank?.toString() ?: "1")
+  }
+  var killsText by rememberSaveable(player.resolvedUserId()) {
+    mutableStateOf(existingResult?.kills?.toString() ?: "0")
+  }
+  var selectedStatus by rememberSaveable(player.resolvedUserId()) {
+    mutableStateOf(existingResult?.status ?: EarningsStatus.CREDITED)
+  }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = NeonElevated,
-    titleContentColor = Color.White,
-    textContentColor = TextSecondary,
-    title = {
-      Text(titleText, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-    },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-          value = title,
-          onValueChange = { title = it },
-          label = { Text("Match Title") },
-          singleLine = true,
-          colors = neonInputFieldColors(),
-          modifier = Modifier.fillMaxWidth(),
-        )
+  val rankInt = rankText.toIntOrNull() ?: 1
+  val killsInt = killsText.toIntOrNull() ?: 0
+  val autoPrize = remember(tournament, rankInt, killsInt) {
+    computeAutoMatchPrize(tournament, rankInt, killsInt)
+  }
+
+  var earnedText by rememberSaveable(player.resolvedUserId()) {
+    mutableStateOf(existingResult?.earnedAmount?.toInt()?.toString() ?: autoPrize.first.toInt().toString())
+  }
+
+  var hasUserEditedEarned by rememberSaveable(player.resolvedUserId()) { mutableStateOf(existingResult != null) }
+
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(20.dp),
+      color = Color(0xFF04070C),
+      border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.5f)),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(vertical = 16.dp)
+        .neonOuterGlow(NeonCardOuterGlow, cornerRadius = 20.dp, spread = 3.dp, layers = 2)
+        .testTag("record_match_result_dialog"),
+    ) {
+      Column(
+        modifier = Modifier.padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        // Header
         Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          ADMIN_MODE_OPTIONS.forEach { option ->
-            val selected = mode.equals(option, ignoreCase = true)
-            Surface(
-              onClick = { mode = option },
-              shape = RoundedCornerShape(8.dp),
-              color = if (selected) DeepNeonBlueFill else PureBlack,
-              border = BorderStroke(1.dp, if (selected) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.4f)),
-            ) {
-              Text(
-                text = option,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (selected) ElectricCyanNeon else TextSecondary,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                maxLines = 1,
+          Surface(
+            shape = CircleShape,
+            color = DeepNeonBlueFill,
+            border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+            modifier = Modifier.size(36.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.EmojiEvents,
+                contentDescription = null,
+                tint = ElectricCyanBright,
+                modifier = Modifier.size(20.dp),
               )
             }
           }
+          Text(
+            text = "RECORD MATCH RESULT",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color.White,
+          )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        // Player card
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = Color(0xFF071426),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = player.in_game_name?.ifBlank { null } ?: "IQOOADITYA",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+              )
+              Text(
+                text = "Slot #${player.slot_number ?: 1}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = ElectricCyanBright,
+              )
+            }
+            Text(
+              text = "${tournament.title} • UID ${player.free_fire_uid ?: "3009347139"}",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+        }
+
+        // Inputs: Rank (1-100) and Kills side-by-side
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
           OutlinedTextField(
-            value = entryFee,
-            onValueChange = { entryFee = it },
-            label = { Text("Entry (₹)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            value = rankText,
+            onValueChange = {
+              rankText = it.filter { ch -> ch.isDigit() }
+              if (!hasUserEditedEarned) {
+                val newR = rankText.toIntOrNull() ?: 1
+                val newP = computeAutoMatchPrize(tournament, newR, killsInt)
+                earnedText = newP.first.toInt().toString()
+              }
+            },
+            label = { Text("Rank (1-100)") },
             singleLine = true,
-            colors = neonInputFieldColors(),
-            modifier = Modifier.weight(1f),
-          )
-          OutlinedTextField(
-            value = prizePool,
-            onValueChange = { prizePool = it },
-            label = { Text("Pool (₹)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            colors = neonInputFieldColors(),
-            modifier = Modifier.weight(1f),
-          )
-          OutlinedTextField(
-            value = maxSlots,
-            onValueChange = { maxSlots = it.filter(Char::isDigit) },
-            label = { Text("Slots") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
             colors = neonInputFieldColors(),
-            modifier = Modifier.weight(0.8f),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("result_rank_input"),
+          )
+
+          OutlinedTextField(
+            value = killsText,
+            onValueChange = {
+              killsText = it.filter { ch -> ch.isDigit() }
+              if (!hasUserEditedEarned && tournament.mode.contains("PER KILL", ignoreCase = true)) {
+                val newK = killsText.toIntOrNull() ?: 0
+                val newP = computeAutoMatchPrize(tournament, rankInt, newK)
+                earnedText = newP.first.toInt().toString()
+              }
+            },
+            label = { Text("Kills") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = neonInputFieldColors(),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("result_kills_input"),
           )
         }
-        OutlinedTextField(
-          value = startsAt,
-          onValueChange = { startsAt = it },
-          label = { Text("Start Time (ISO UTC optional)") },
-          singleLine = true,
-          colors = neonInputFieldColors(),
-          modifier = Modifier.fillMaxWidth(),
-        )
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onSubmit(
-            title.ifBlank { mode },
-            mode,
-            entryFee.toDoubleOrNull() ?: 0.0,
-            prizePool.toDoubleOrNull() ?: 0.0,
-            maxSlots.toIntOrNull()?.coerceAtLeast(2) ?: 2,
-            startsAt.ifBlank { null },
+
+        // Earned Amount field + auto formula caption
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          OutlinedTextField(
+            value = earnedText,
+            onValueChange = {
+              earnedText = it.filter { ch -> ch.isDigit() || ch == '.' }
+              hasUserEditedEarned = true
+            },
+            label = { Text("Earned Amount (₹)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            colors = neonInputFieldColors(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("result_earned_input"),
           )
-        },
-        enabled = !isMutating,
-        colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
-        border = BorderStroke(1.dp, ElectricCyanNeon),
-      ) {
-        Text(if (initial == null) "Create" else "Save")
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text("Cancel", color = TextSecondary)
-      }
-    },
-  )
-}
+          Text(
+            text = autoPrize.second,
+            style = MaterialTheme.typography.labelSmall,
+            color = ElectricCyanBright,
+            modifier = Modifier.padding(start = 4.dp),
+          )
+        }
 
-@Composable
-private fun RoomCredentialsDialog(
-  tournament: Tournament,
-  onDismiss: () -> Unit,
-  onSave: (String, String) -> Unit,
-) {
-  var roomId by rememberSaveable { mutableStateOf(tournament.room_id.orEmpty()) }
-  var roomPass by rememberSaveable { mutableStateOf(tournament.room_password.orEmpty()) }
+        // EARNINGS STATUS Selector pills
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "EARNINGS STATUS",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = TextSecondary,
+          )
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = NeonElevated,
-    titleContentColor = Color.White,
-    textContentColor = TextSecondary,
-    title = {
-      Text("Room ID & Password", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-    },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(tournament.title, style = MaterialTheme.typography.bodySmall, color = ElectricCyanBright)
-        OutlinedTextField(
-          value = roomId,
-          onValueChange = { roomId = it },
-          label = { Text("Custom Room ID") },
-          singleLine = true,
-          colors = neonInputFieldColors(),
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            EarningsStatus.values().forEach { status ->
+              val isSelected = selectedStatus == status
+              Surface(
+                onClick = { selectedStatus = status },
+                shape = RoundedCornerShape(10.dp),
+                color = when {
+                  isSelected && status == EarningsStatus.CREDITED -> ElectricCyanNeon
+                  isSelected && status == EarningsStatus.PENDING -> AmberAccent
+                  isSelected -> Color(0xFF475569)
+                  else -> Color(0xFF0F172A)
+                },
+                border = BorderStroke(
+                  1.dp,
+                  if (isSelected) Color.Transparent else NeonCardBorder.copy(alpha = 0.5f),
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("earnings_status_${status.name.lowercase()}"),
+              ) {
+                Box(
+                  modifier = Modifier.fillMaxSize(),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = status.label,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (isSelected) Color.Black else TextSecondary,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        // Footer buttons: Cancel and SAVE RESULT
+        Row(
           modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = roomPass,
-          onValueChange = { roomPass = it },
-          label = { Text("Room Password") },
-          singleLine = true,
-          colors = neonInputFieldColors(),
-          modifier = Modifier.fillMaxWidth(),
-        )
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onDismiss,
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("result_cancel_button"),
+          ) {
+            Text("Cancel", color = TextSecondary)
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Button(
+            onClick = {
+              val rank = rankText.toIntOrNull() ?: 1
+              val kills = killsText.toIntOrNull() ?: 0
+              val amount = earnedText.toDoubleOrNull() ?: 0.0
+              onSaveResult(
+                StagedPlayerResult(
+                  rank = rank,
+                  kills = kills,
+                  earnedAmount = amount,
+                  status = selectedStatus,
+                )
+              )
+            },
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = DeepNeonBlue,
+              contentColor = Color.White,
+            ),
+            border = BorderStroke(1.dp, ElectricCyanNeon),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("result_save_button"),
+          ) {
+            Text("SAVE RESULT", fontWeight = FontWeight.Bold)
+          }
+        }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = { onSave(roomId, roomPass) },
-        colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
-        border = BorderStroke(1.dp, ElectricCyanNeon),
-      ) {
-        Text("Publish Room")
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text("Cancel", color = TextSecondary)
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

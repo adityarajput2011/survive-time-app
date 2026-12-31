@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "Live multi-QR slots (up to 3) and defaultFallbackUpi (adityakumar28yt-2@okicici) at app_config/security.",
+      "type": "object",
+      "properties": {
+        "multiQrSlots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": { "type": "string" },
+              "upiId": { "type": "string" },
+              "qrImageUrl": { "type": "string" },
+              "isActive": { "type": "boolean" }
+            }
+          }
+        },
+        "defaultFallbackUpi": { "type": "string" }
+      }
+    },
+    "WalletLimitsConfig": {
+      "title": "WalletLimitsConfig",
+      "description": "Live deposit and withdrawal limits at app_config/wallet_limits.",
+      "type": "object",
+      "properties": {
+        "minDeposit": { "type": "integer" },
+        "maxDeposit": { "type": "integer" },
+        "minWithdrawal": { "type": "integer" },
+        "maxWithdrawal": { "type": "integer" }
+      }
+    },
+    "SupportLinksConfig": {
+      "title": "SupportLinksConfig",
+      "description": "Live support links, tagline, and appShareLink at app_config/support_links.",
+      "type": "object",
+      "properties": {
+        "telegram": { "type": "string" },
+        "whatsapp": { "type": "string" },
+        "youtube": { "type": "string" },
+        "instagram": { "type": "string" },
+        "email": { "type": "string" },
+        "tagline": { "type": "string" },
+        "appShareLink": { "type": "string" }
+      }
+    },
+    "AdminGateConfig": {
+      "title": "AdminGateConfig",
+      "description": "Authorized phone 6203098554 and SHA-256 hashed 4-8 digit PIN at admin_gate/config. Never store plaintext PINs.",
+      "type": "object",
+      "properties": {
+        "authorizedPhone": { "type": "string" },
+        "pinSha256": { "type": "string" },
+        "pinSalt": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "maxAttempts": { "type": "integer" }
+      }
+    }
+  },
+  "auth": {
+    "providers": []
+  },
+  "firestore": {
+    "/app_config/security": {
+      "schema": { "$ref": "#/entities/SecurityConfig" },
+      "description": "Public read-only multi-QR rotation config; zero raw client writes."
+    },
+    "/app_config/wallet_limits": {
+      "schema": { "$ref": "#/entities/WalletLimitsConfig" },
+      "description": "Public read-only wallet limits config; zero raw client writes."
+    },
+    "/app_config/support_links": {
+      "schema": { "$ref": "#/entities/SupportLinksConfig" },
+      "description": "Public read-only support & share links config; zero raw client writes."
+    },
+    "/admin_gate/config": {
+      "schema": { "$ref": "#/entities/AdminGateConfig" },
+      "description": "Read-only admin verification hash config for phone 6203098554; zero raw client writes."
+    }
+  }
+}

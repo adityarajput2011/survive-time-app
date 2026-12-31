@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
@@ -92,6 +94,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppConfig
+import com.example.data.model.DEFAULT_SUPPORT_EMAIL
 import com.example.data.model.Profile
 import com.example.ui.components.NeonDangerButton
 import com.example.ui.components.NeonGlowCard
@@ -137,6 +141,7 @@ fun ProfileScreen(
   matchesState: MatchesUiState,
   savedPlayerName: String?,
   isAuthorizedAdmin: Boolean,
+  appConfig: AppConfig = AppConfig.DEFAULT,
   onSaveProfile: (playerName: String, ign: String, uid: String, phone: String) -> Unit,
   onUploadAvatar: (bytes: ByteArray, mimeType: String, extension: String) -> Unit,
   onOpenAdminStats: () -> Unit,
@@ -747,7 +752,7 @@ fun ProfileScreen(
                   borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
                   onClick = {
                     try {
-                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/survivetimeofficial")))
+                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appConfig.supportTelegram)))
                     } catch (_: Exception) {
                       showSupportDialog = true
                     }
@@ -762,7 +767,17 @@ fun ProfileScreen(
                   tint = EmeraldVerified,
                   containerColor = Color(0xFF061E18),
                   borderColor = EmeraldVerified.copy(alpha = 0.72f),
-                  onClick = { showSupportDialog = true },
+                  onClick = {
+                    if (appConfig.supportWhatsapp.isNotBlank()) {
+                      try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appConfig.supportWhatsapp)))
+                      } catch (_: Exception) {
+                        showSupportDialog = true
+                      }
+                    } else {
+                      showSupportDialog = true
+                    }
+                  },
                   modifier = Modifier
                     .weight(1f)
                     .testTag("profile_support_chat_button"),
@@ -775,7 +790,7 @@ fun ProfileScreen(
                   borderColor = DangerBorder,
                   onClick = {
                     try {
-                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/@survivetime")))
+                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appConfig.supportYoutube)))
                     } catch (_: Exception) {
                       showSupportDialog = true
                     }
@@ -784,6 +799,60 @@ fun ProfileScreen(
                     .weight(1f)
                     .testTag("profile_support_video_button"),
                 )
+                if (appConfig.supportInstagram.isNotBlank()) {
+                  SupportChannelButton(
+                    icon = Icons.Filled.CameraAlt,
+                    contentDescription = "Instagram Support",
+                    tint = Color(0xFFF472B6),
+                    containerColor = Color(0xFF210A1C),
+                    borderColor = Color(0xFFEC4899).copy(alpha = 0.78f),
+                    onClick = {
+                      try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appConfig.supportInstagram)))
+                      } catch (_: Exception) {
+                        showSupportDialog = true
+                      }
+                    },
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("profile_support_instagram_button"),
+                  )
+                }
+              }
+
+              if (appConfig.shareLink.isNotBlank()) {
+                Surface(
+                  onClick = {
+                    clipboardManager.setText(AnnotatedString(appConfig.shareLink))
+                    onShowFeedback("App share link copied")
+                  },
+                  shape = RoundedCornerShape(12.dp),
+                  color = NeonInputFill,
+                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.55f)),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("profile_share_app_button"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Share,
+                      contentDescription = "Share Survive Time",
+                      tint = ElectricCyanBright,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                      text = "SHARE SURVIVE TIME",
+                      style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                      color = ElectricCyanBright,
+                    )
+                  }
+                }
               }
             }
           }
@@ -874,7 +943,7 @@ fun ProfileScreen(
   }
 
   if (showSupportDialog) {
-    val supportEmail = "support@survivetime.app"
+    val supportEmail = appConfig.supportEmail.ifBlank { DEFAULT_SUPPORT_EMAIL }
     AlertDialog(
       onDismissRequest = { showSupportDialog = false },
       containerColor = NeonElevated,

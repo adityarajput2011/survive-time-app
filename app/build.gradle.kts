@@ -1,11 +1,11 @@
-// import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
-  // alias(libs.plugins.google.services)
+  alias(libs.plugins.google.services)
 }
 
 android {
@@ -26,6 +26,12 @@ android {
       "SUPABASE_PUBLISHABLE_KEY",
       "\"sb_publishable_M60tXY-fV3XzjWtK6xgw1w_UtEv0ZnR\"",
     )
+    val optionalAdminPin = providers.environmentVariable("ADMIN_PANEL_PIN").orElse("").get()
+      .replace("\\", "\\\\").replace("\"", "\\\"")
+    val optionalFcmSenderUrl = providers.environmentVariable("FCM_SENDER_URL").orElse("").get()
+      .replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "ADMIN_PANEL_PIN", "\"$optionalAdminPin\"")
+    buildConfigField("String", "FCM_SENDER_URL", "\"$optionalFcmSenderUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -86,13 +92,13 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-// googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
+  implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)
@@ -116,8 +122,8 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
+  implementation(libs.firebase.firestore)
+  implementation(libs.firebase.messaging)
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:

@@ -15,6 +15,12 @@ private val Context.sessionDataStore: DataStore<Preferences> by preferencesDataS
   name = "survive_time_session"
 )
 
+data class PendingDepositDraft(
+  val amount: Int,
+  val last4Digits: String = "",
+  val expiresAtEpochMs: Long = 0L,
+)
+
 data class StoredSession(
   val accessToken: String? = null,
   val refreshToken: String? = null,
@@ -193,6 +199,87 @@ class SessionStore(private val context: Context) {
         prefs[stringPreferencesKey("admin_sub_phones")] = cleaned.joinToString(",")
       } else {
         prefs.remove(stringPreferencesKey("admin_sub_phones"))
+      }
+    }
+  }
+
+  fun pendingDepositDraftFlow(userId: String?): Flow<PendingDepositDraft?> =
+    context.sessionDataStore.data.map { prefs ->
+      if (userId.isNullOrBlank()) {
+        null
+      } else {
+        val amountStr = prefs[stringPreferencesKey("wallet_draft_amount_$userId")]
+        val amount = amountStr?.toIntOrNull()
+        if (amount == null || amount <= 0) {
+          null
+        } else {
+          PendingDepositDraft(
+            amount = amount,
+            last4Digits = prefs[stringPreferencesKey("wallet_draft_last4_$userId")].orEmpty(),
+            expiresAtEpochMs = prefs[longPreferencesKey("wallet_draft_expires_$userId")] ?: 0L,
+          )
+        }
+      }
+    }
+
+  suspend fun getPendingDepositDraft(userId: String): PendingDepositDraft? {
+    if (userId.isBlank()) return null
+    return pendingDepositDraftFlow(userId).first()
+  }
+
+  suspend fun savePendingDepositDraft(userId: String, draft: PendingDepositDraft) {
+    if (userId.isBlank()) return
+    context.sessionDataStore.edit { prefs ->
+      prefs[stringPreferencesKey("wallet_draft_amount_$userId")] = draft.amount.toString()
+      prefs[stringPreferencesKey("wallet_draft_last4_$userId")] =
+        draft.last4Digits.filter(Char::isDigit).take(4)
+      prefs[longPreferencesKey("wallet_draft_expires_$userId")] = draft.expiresAtEpochMs
+    }
+  }
+
+  suspend fun clearPendingDepositDraft(userId: String) {
+    if (userId.isBlank()) return
+    context.sessionDataStore.edit { prefs ->
+      prefs.remove(stringPreferencesKey("wallet_draft_amount_$userId"))
+      prefs.remove(stringPreferencesKey("wallet_draft_last4_$userId"))
+      prefs.remove(longPreferencesKey("wallet_draft_expires_$userId"))
+    }
+  }
+
+  val modeBannerUrlsFlow: Flow<Map<String, String>> = context.sessionDataStore.data.map { prefs ->
+    val prefix = "mode_banner_url_"
+    prefs.asMap()
+      .entries
+      .mapNotNull { (key, value) ->
+        val name = key.name
+        val url = value as? String
+        if (name.startsWith(prefix) && !url.isNullOrBlank()) {
+          name.removePrefix(prefix) to url
+        } else {
+          null
+        }
+      }
+      .toMap()
+  }
+
+  suspend fun saveModeBannerUrl(modeKey: String, url: String) {
+    val cleanKey = modeKey.trim().lowercase()
+    val cleanUrl = url.trim()
+    if (cleanKey.isBlank() || cleanUrl.isBlank()) return
+    context.sessionDataStore.edit { prefs ->
+      prefs[stringPreferencesKey("mode_banner_url_$cleanKey")] = cleanUrl
+    }
+  }
+
+  suspend fun saveModeBannerUrls(urls: Map<String, String>) {
+    if (urls.isEmpty()) return
+    context.sessionDataStore.edit { prefs ->
+      urls.forEach { (rawKey, rawUrl) ->
+        val cleanKey = rawKey.trim().lowercase()
+        val cleanUrl = rawUrl.trim()
+        if (cleanKey.isNotBlank() && cleanUrl.isNotBlank()) {
+          prefs[stringPreferencesKey("mode_banner_url_$cleanKey")] = cleanUrl
+        }
       }
     }
   }

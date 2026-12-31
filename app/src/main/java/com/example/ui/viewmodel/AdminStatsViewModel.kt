@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.SessionStore
 import com.example.data.model.BannedPhone
 import com.example.data.model.Profile
@@ -13,7 +14,12 @@ import com.example.data.model.TournamentUpdateRequest
 import com.example.data.model.WalletRequest
 import com.example.data.repository.AdminStatsRepository
 import com.example.data.repository.AdminVerifyMode
+import com.example.data.repository.DummyLobbyPlayer
+import com.example.data.repository.EarningsStatus
 import com.example.data.repository.RepoResult
+import com.example.data.repository.StagedPlayerResult
+import com.example.ui.components.sortTournamentsChronologically
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,8 +28,8 @@ import kotlinx.coroutines.launch
 
 enum class AdminConsoleTab(val label: String) {
   MATCHES("Matches"),
-  DEPOSIT("Deposit"),
-  WITHDRAW("Withdraw"),
+  DEPOSIT("Deposits"),
+  WITHDRAW("Withdrawals"),
   PLAYERS("Players"),
   SECURITY("Security"),
   ANNOUNCEMENTS("Announcements"),
@@ -31,18 +37,36 @@ enum class AdminConsoleTab(val label: String) {
   BANNERS("Banners"),
 }
 
+enum class WalletModerationFilter(val label: String) {
+  ALL("ALL"),
+  PENDING("PENDING"),
+  APPROVED("APPROVED"),
+  REJECTED("REJECTED"),
+}
+
+private fun defaultAdminVerifyMode(): AdminVerifyMode {
+  val pin = BuildConfig.ADMIN_PANEL_PIN.trim()
+  return if (pin.isBlank() || pin.equals("UNCONFIGURED", ignoreCase = true)) {
+    AdminVerifyMode.PHONE
+  } else {
+    AdminVerifyMode.PIN
+  }
+}
+
 data class AdminStatsUiState(
   // Gate state: ALWAYS starts false, reset on lock / leave / account switch
   val isAdminUnlocked: Boolean = false,
-  val verifyMode: AdminVerifyMode = AdminVerifyMode.PIN,
+  val verifyMode: AdminVerifyMode = defaultAdminVerifyMode(),
   val attemptsLeft: Int = 5,
   val maxAttempts: Int = 5,
   val isVerifying: Boolean = false,
   val verifyError: String? = null,
 
-  // Active console tab & match filters
+  // Active console tab & filters
   val selectedTab: AdminConsoleTab = AdminConsoleTab.MATCHES,
   val selectedModeFilter: String? = null,
+  val depositStatusFilter: WalletModerationFilter = WalletModerationFilter.ALL,
+  val withdrawStatusFilter: WalletModerationFilter = WalletModerationFilter.ALL,
 
   // Top counters & data
   val registeredPlayerCount: Long? = null,
@@ -53,15 +77,26 @@ data class AdminStatsUiState(
   val bannedPhones: List<BannedPhone> = emptyList(),
   val bannedTableAvailable: Boolean = true,
 
-  // Tournament players modal
+  // Tournament players modal & player wallet management sheet
   val viewingPlayersTournament: Tournament? = null,
   val viewingTournamentEntries: List<TournamentEntry> = emptyList(),
   val isLoadingEntries: Boolean = false,
+  val managingWalletPlayer: Profile? = null,
+  val isMutatingWallet: Boolean = false,
 
-  // Admin-managed settings (rules, notice ticker, sub-admins)
+  // Admin-managed settings (rules, notice ticker, sub-admins, custom mode banners)
   val tournamentRulesText: String = DEFAULT_TOURNAMENT_RULES,
   val noticeBannerText: String = DEFAULT_HOME_NOTICE,
   val subAdminPhones: List<String> = emptyList(),
+  val modeBannerUrls: Map<String, String> = emptyMap(),
+  val uploadingBannerKey: String? = null,
+
+  // Staged results, dummy lobby players & active dialogs
+  val stagedResults: Map<String, Map<String, StagedPlayerResult>> = emptyMap(),
+  val dummyPlayers: Map<String, List<DummyLobbyPlayer>> = emptyMap(),
+  val markCompletedMap: Map<String, Boolean> = emptyMap(),
+  val roomNotifyTournament: Tournament? = null,
+  val activeRecordResultTarget: Pair<Tournament, TournamentEntry>? = null,
 
   val isLoading: Boolean = false,
   val isRefreshing: Boolean = false,
@@ -69,6 +104,16 @@ data class AdminStatsUiState(
   val errorMessage: String? = null,
   val actionMessage: String? = null,
 ) {
+  fun stagedCountFor(tournamentId: String): Int = stagedResults[tournamentId]?.size ?: 0
+
+  fun stagedTotalFor(tournamentId: String): Double =
+    stagedResults[tournamentId]?.values
+      ?.filter { it.status == EarningsStatus.CREDITED }
+      ?.sumOf { it.earnedAmount } ?: 0.0
+
+  fun isMarkCompletedFor(tournamentId: String): Boolean = markCompletedMap[tournamentId] ?: false
+
+  fun dummyPlayersFor(tournamentId: String): List<DummyLobbyPlayer> = dummyPlayers[tournamentId].orEmpty()
   val totalMatchesCount: Int get() = tournaments.size
   val upcomingMatchesCount: Int
     get() = tournaments.count { it.status.equals("upcoming", ignoreCase = true) }
@@ -87,6 +132,22 @@ data class AdminStatsUiState(
     get() = walletRequests.count {
       it.type.equals("withdrawal", ignoreCase = true) && it.status.equals("pending", ignoreCase = true)
     }
+  val approvedDepositsCount: Int
+    get() = walletRequests.count {
+      it.type.equals("deposit", ignoreCase = true) && it.status.equals("approved", ignoreCase = true)
+    }
+  val approvedDepositsTotal: Double
+    get() = walletRequests
+      .filter { it.type.equals("deposit", ignoreCase = true) && it.status.equals("approved", ignoreCase = true) }
+      .sumOf { it.amount }
+  val approvedWithdrawalsCount: Int
+    get() = walletRequests.count {
+      it.type.equals("withdrawal", ignoreCase = true) && it.status.equals("approved", ignoreCase = true)
+    }
+  val approvedWithdrawalsTotal: Double
+    get() = walletRequests
+      .filter { it.type.equals("withdrawal", ignoreCase = true) && it.status.equals("approved", ignoreCase = true) }
+      .sumOf { it.amount }
   val bannedPhonesCount: Int get() = bannedPhones.size
 }
 
@@ -108,6 +169,16 @@ class AdminStatsViewModel(
   val uiState: StateFlow<AdminStatsUiState> = _uiState.asStateFlow()
 
   init {
+    viewModelScope.launch {
+      val remoteMax = adminStatsRepository.fetchAdminGateMaxAttempts().coerceIn(1, 10)
+      _uiState.update { state ->
+        if (!state.isAdminUnlocked && state.attemptsLeft == state.maxAttempts) {
+          state.copy(maxAttempts = remoteMax, attemptsLeft = remoteMax)
+        } else {
+          state.copy(maxAttempts = remoteMax)
+        }
+      }
+    }
     sessionStore?.let { store ->
       viewModelScope.launch {
         store.adminRulesFlow.collect { rules ->
@@ -126,6 +197,15 @@ class AdminStatsViewModel(
       viewModelScope.launch {
         store.subAdminPhonesFlow.collect { phones ->
           _uiState.update { it.copy(subAdminPhones = phones) }
+        }
+      }
+      viewModelScope.launch {
+        store.modeBannerUrlsFlow.collect { cached ->
+          if (cached.isNotEmpty()) {
+            _uiState.update { state ->
+              state.copy(modeBannerUrls = state.modeBannerUrls + cached)
+            }
+          }
         }
       }
     }
@@ -216,11 +296,12 @@ class AdminStatsViewModel(
     _uiState.update { state ->
       AdminStatsUiState(
         isAdminUnlocked = false,
-        verifyMode = AdminVerifyMode.PIN,
+        verifyMode = defaultAdminVerifyMode(),
         attemptsLeft = 5,
         tournamentRulesText = state.tournamentRulesText,
         noticeBannerText = state.noticeBannerText,
         subAdminPhones = state.subAdminPhones,
+        modeBannerUrls = state.modeBannerUrls,
       )
     }
   }
@@ -231,6 +312,22 @@ class AdminStatsViewModel(
 
   fun selectModeFilter(mode: String?) {
     _uiState.update { it.copy(selectedModeFilter = mode) }
+  }
+
+  fun selectDepositStatusFilter(filter: WalletModerationFilter) {
+    _uiState.update { it.copy(depositStatusFilter = filter) }
+  }
+
+  fun selectWithdrawStatusFilter(filter: WalletModerationFilter) {
+    _uiState.update { it.copy(withdrawStatusFilter = filter) }
+  }
+
+  fun openManagePlayerWallet(player: Profile) {
+    _uiState.update { it.copy(managingWalletPlayer = player, errorMessage = null) }
+  }
+
+  fun closeManagePlayerWallet() {
+    _uiState.update { it.copy(managingWalletPlayer = null) }
   }
 
   fun loadExactPlayerCount() {
@@ -253,15 +350,23 @@ class AdminStatsViewModel(
       when (val result = adminStatsRepository.fetchAdminDashboard()) {
         is RepoResult.Success -> {
           val snap = result.data
+          val remoteBanners = when (val bRes = adminStatsRepository.fetchModeBanners()) {
+            is RepoResult.Success -> bRes.data
+            is RepoResult.Error -> emptyMap()
+          }
+          if (remoteBanners.isNotEmpty()) {
+            sessionStore?.saveModeBannerUrls(remoteBanners)
+          }
           _uiState.update {
             it.copy(
               registeredPlayerCount = snap.registeredPlayerCount,
-              tournaments = snap.tournaments,
+              tournaments = sortTournamentsChronologically(snap.tournaments),
               slotCountsByTournamentId = snap.slotCountsByTournamentId,
               walletRequests = snap.walletRequests,
               players = snap.players,
               bannedPhones = snap.bannedPhones,
               bannedTableAvailable = snap.bannedTableAvailable,
+              modeBannerUrls = if (remoteBanners.isNotEmpty()) it.modeBannerUrls + remoteBanners else it.modeBannerUrls,
               isLoading = false,
               isRefreshing = false,
             )
@@ -287,8 +392,12 @@ class AdminStatsViewModel(
     prizePool: Double,
     maxSlots: Int,
     startsAt: String?,
+    status: String = "upcoming",
+    roomId: String? = null,
+    roomPassword: String? = null,
   ) {
     if (!_uiState.value.isAdminUnlocked) return
+    val normalizedStatus = status.trim().lowercase().ifBlank { "upcoming" }
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
       val res = adminStatsRepository.createTournament(
@@ -298,7 +407,9 @@ class AdminStatsViewModel(
           entry_fee = entryFee,
           prize_pool = prizePool,
           max_slots = maxSlots,
-          status = "upcoming",
+          status = normalizedStatus,
+          room_id = roomId?.trim()?.ifBlank { null },
+          room_password = roomPassword?.trim()?.ifBlank { null },
           starts_at = startsAt?.trim()?.ifBlank { null },
         )
       )
@@ -307,7 +418,7 @@ class AdminStatsViewModel(
           _uiState.update {
             it.copy(
               isMutating = false,
-              tournaments = listOf(res.data) + it.tournaments,
+              tournaments = sortTournamentsChronologically(listOf(res.data) + it.tournaments),
               actionMessage = "Created ${res.data.title}.",
             )
           }
@@ -327,6 +438,9 @@ class AdminStatsViewModel(
     prizePool: Double,
     maxSlots: Int,
     startsAt: String?,
+    status: String? = null,
+    roomId: String? = null,
+    roomPassword: String? = null,
   ) {
     if (!_uiState.value.isAdminUnlocked) return
     viewModelScope.launch {
@@ -339,6 +453,9 @@ class AdminStatsViewModel(
           entry_fee = entryFee,
           prize_pool = prizePool,
           max_slots = maxSlots,
+          status = status?.trim()?.lowercase()?.ifBlank { null },
+          room_id = roomId?.trim()?.ifBlank { null },
+          room_password = roomPassword?.trim()?.ifBlank { null },
           starts_at = startsAt?.trim()?.ifBlank { null },
         ),
       )
@@ -347,7 +464,9 @@ class AdminStatsViewModel(
           _uiState.update { state ->
             state.copy(
               isMutating = false,
-              tournaments = state.tournaments.map { if (it.id == tournamentId) res.data else it },
+              tournaments = sortTournamentsChronologically(
+                state.tournaments.map { if (it.id == tournamentId) res.data else it }
+              ),
               actionMessage = "Updated ${res.data.title}.",
             )
           }
@@ -387,13 +506,30 @@ class AdminStatsViewModel(
     }
   }
 
-  fun updateTournamentStatus(tournamentId: String, newStatus: String) {
+  fun updateTournamentStatus(
+    tournamentId: String,
+    newStatus: String,
+    onSuccess: () -> Unit = {},
+  ) {
     if (!_uiState.value.isAdminUnlocked) return
+    val currentStatus = _uiState.value.tournaments
+      .firstOrNull { it.resolvedId() == tournamentId || it.id == tournamentId }
+      ?.status
+      ?.trim()
+      ?.lowercase()
+      .orEmpty()
+    val targetStatus = newStatus.trim().lowercase()
+    val allowed = when (currentStatus) {
+      "upcoming", "" -> targetStatus == "live"
+      "live", "ongoing", "active" -> targetStatus == "completed"
+      else -> false
+    }
+    if (!allowed) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
       val res = adminStatsRepository.updateTournament(
         id = tournamentId,
-        request = TournamentUpdateRequest(status = newStatus),
+        request = TournamentUpdateRequest(status = targetStatus),
       )
       when (res) {
         is RepoResult.Success -> {
@@ -401,9 +537,10 @@ class AdminStatsViewModel(
             state.copy(
               isMutating = false,
               tournaments = state.tournaments.map { if (it.id == tournamentId) res.data else it },
-              actionMessage = "Match marked as ${newStatus.uppercase()}.",
+              actionMessage = "Match marked as ${targetStatus.uppercase()}.",
             )
           }
+          onSuccess()
         }
         is RepoResult.Error -> {
           _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
@@ -418,11 +555,16 @@ class AdminStatsViewModel(
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
       when (val res = adminStatsRepository.deleteTournament(tournamentId)) {
         is RepoResult.Success -> {
+          val hardDeletedWithRefund = res.data
           _uiState.update { state ->
             state.copy(
               isMutating = false,
               tournaments = state.tournaments.filterNot { it.id == tournamentId },
-              actionMessage = "Match deleted.",
+              actionMessage = if (hardDeletedWithRefund) {
+                "Match deleted and eligible entry fees refunded."
+              } else {
+                "Completed match removed from Admin Console & feeds. No refund issued; full snapshot kept in Match History."
+              },
             )
           }
         }
@@ -469,11 +611,155 @@ class AdminStatsViewModel(
     _uiState.update { it.copy(viewingPlayersTournament = null, viewingTournamentEntries = emptyList()) }
   }
 
-  fun moderateWalletRequest(requestId: String, newStatus: String) {
+  fun openRoomNotify(tournament: Tournament) {
+    if (!_uiState.value.isAdminUnlocked) return
+    _uiState.update { it.copy(roomNotifyTournament = tournament) }
+  }
+
+  fun closeRoomNotify() {
+    _uiState.update { it.copy(roomNotifyTournament = null) }
+  }
+
+  fun saveRoomAndNotify(
+    tournamentId: String,
+    roomId: String,
+    roomPassword: String,
+    setLiveNow: Boolean,
+    showPublicly: Boolean,
+    onSuccess: () -> Unit = {},
+  ) {
+    if (!_uiState.value.isAdminUnlocked) return
+    val matchTitle = _uiState.value.tournaments.find { it.resolvedId() == tournamentId }?.title ?: "Tournament"
+    val realCount = _uiState.value.slotCountsByTournamentId[tournamentId]?.toInt() ?: 0
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.saveRoomAndNotify(
+        tournamentId = tournamentId,
+        roomId = roomId,
+        roomPassword = roomPassword,
+        setLiveNow = setLiveNow,
+        showPublicly = showPublicly,
+        matchTitle = matchTitle,
+        realCount = realCount,
+      )) {
+        is RepoResult.Success -> {
+          val saveResult = res.data
+          val updated = saveResult.tournament
+          _uiState.update { state ->
+            state.copy(
+              isMutating = false,
+              roomNotifyTournament = null,
+              tournaments = state.tournaments.map { if (it.resolvedId() == updated.resolvedId()) updated else it },
+              actionMessage = saveResult.notificationMessage,
+            )
+          }
+          onSuccess()
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun openRegisteredPlayers(tournament: Tournament) {
+    openTournamentPlayers(tournament)
+  }
+
+  fun closeRegisteredPlayers() {
+    closeTournamentPlayers()
+  }
+
+  fun openRecordResult(tournament: Tournament, player: TournamentEntry) {
+    if (!_uiState.value.isAdminUnlocked) return
+    _uiState.update { it.copy(activeRecordResultTarget = tournament to player) }
+  }
+
+  fun closeRecordResult() {
+    _uiState.update { it.copy(activeRecordResultTarget = null) }
+  }
+
+  fun stagePlayerResult(tournamentId: String, userId: String, result: StagedPlayerResult) {
+    _uiState.update { state ->
+      val currentTournamentStaged = state.stagedResults[tournamentId].orEmpty()
+      val updated = currentTournamentStaged + (userId to result)
+      state.copy(
+        stagedResults = state.stagedResults + (tournamentId to updated),
+        activeRecordResultTarget = null,
+      )
+    }
+  }
+
+  fun setMarkCompleted(tournamentId: String, completed: Boolean) {
+    _uiState.update { state ->
+      state.copy(markCompletedMap = state.markCompletedMap + (tournamentId to completed))
+    }
+  }
+
+  fun addDummyPlayer(tournamentId: String, customIgn: String? = null) {
+    _uiState.update { state ->
+      val currentRealCount = state.viewingTournamentEntries.size
+      val currentDummies = state.dummyPlayers[tournamentId].orEmpty()
+      val nextSlot = currentRealCount + currentDummies.size + 1
+      val randomUid = (3000000000L + (100000000L..999999999L).random()).toString()
+      val ign = customIgn?.trim()?.ifBlank { null } ?: "PRO_BOT_${(100..999).random()}"
+      val dummy = DummyLobbyPlayer(
+        id = UUID.randomUUID().toString(),
+        slotNumber = nextSlot,
+        ign = ign,
+        uid = randomUid,
+      )
+      state.copy(
+        dummyPlayers = state.dummyPlayers + (tournamentId to (currentDummies + dummy))
+      )
+    }
+  }
+
+  fun removeDummyPlayer(tournamentId: String, dummyId: String) {
+    _uiState.update { state ->
+      val currentDummies = state.dummyPlayers[tournamentId].orEmpty()
+      state.copy(
+        dummyPlayers = state.dummyPlayers + (tournamentId to currentDummies.filterNot { it.id == dummyId })
+      )
+    }
+  }
+
+  fun saveAllStagedResults(
+    tournament: Tournament,
+    onSuccess: () -> Unit = {},
+  ) {
+    if (!_uiState.value.isAdminUnlocked) return
+    val tournamentId = tournament.resolvedId()
+    val staged = _uiState.value.stagedResults[tournamentId].orEmpty()
+    val markCompleted = _uiState.value.isMarkCompletedFor(tournamentId)
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.saveAllStagedResults(tournament, staged, markCompleted)) {
+        is RepoResult.Success -> {
+          _uiState.update { state ->
+            state.copy(
+              isMutating = false,
+              stagedResults = state.stagedResults - tournamentId,
+              viewingPlayersTournament = null,
+              viewingTournamentEntries = emptyList(),
+              actionMessage = "All results saved successfully${if (markCompleted) " • Match moved to Match History" else ""}.",
+            )
+          }
+          loadDashboard(silent = true)
+          onSuccess()
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun moderateWalletRequest(requestId: String, newStatus: String, adminNote: String? = null) {
     if (!_uiState.value.isAdminUnlocked) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
-      when (val res = adminStatsRepository.updateWalletRequestStatus(requestId, newStatus)) {
+      when (val res = adminStatsRepository.updateWalletRequestStatus(requestId, newStatus, adminNote)) {
         is RepoResult.Success -> {
           _uiState.update { state ->
             state.copy(
@@ -482,6 +768,100 @@ class AdminStatsViewModel(
               actionMessage = "Request ${newStatus.lowercase()}.",
             )
           }
+          if (newStatus.equals("approved", ignoreCase = true)) {
+            loadDashboard(silent = true)
+          }
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun adjustPlayerWallet(
+    playerId: String,
+    isCredit: Boolean,
+    amount: Double,
+    countAsWinnings: Boolean,
+    reason: String?,
+  ) {
+    if (!_uiState.value.isAdminUnlocked) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutatingWallet = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.adjustPlayerWallet(playerId, isCredit, amount, countAsWinnings, reason)) {
+        is RepoResult.Success -> {
+          val updated = res.data
+          val verb = if (isCredit) "Credited" else "Deducted"
+          _uiState.update { state ->
+            state.copy(
+              isMutatingWallet = false,
+              managingWalletPlayer = null,
+              players = state.players.map { if (it.id == updated.id) updated else it },
+              actionMessage = "$verb ₹${amount.toInt()} for ${updated.in_game_name ?: "player"}.",
+            )
+          }
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutatingWallet = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun sendPlayerPasswordReset(player: Profile) {
+    if (!_uiState.value.isAdminUnlocked) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.sendPlayerPasswordReset(player.email)) {
+        is RepoResult.Success -> {
+          _uiState.update {
+            it.copy(
+              isMutating = false,
+              actionMessage = "Password reset link sent to ${player.email}.",
+            )
+          }
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun removePlayerFromLeaderboard(player: Profile) {
+    if (!_uiState.value.isAdminUnlocked) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.removePlayerFromLeaderboard(player)) {
+        is RepoResult.Success -> {
+          _uiState.update {
+            it.copy(
+              isMutating = false,
+              actionMessage = "Removed ${player.in_game_name ?: "player"} from leaderboard.",
+            )
+          }
+        }
+        is RepoResult.Error -> {
+          _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
+        }
+      }
+    }
+  }
+
+  fun clearOldTransactions() {
+    if (!_uiState.value.isAdminUnlocked) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      when (val res = adminStatsRepository.clearOldTransactions(days = 30)) {
+        is RepoResult.Success -> {
+          _uiState.update {
+            it.copy(
+              isMutating = false,
+              actionMessage = "Cleared ${res.data} finalized transaction(s) older than 30 days.",
+            )
+          }
+          loadDashboard(silent = true)
         }
         is RepoResult.Error -> {
           _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
@@ -545,14 +925,22 @@ class AdminStatsViewModel(
     }
   }
 
-  fun saveHomeNotice(notice: String) {
+  fun saveHomeNotice(notice: String, title: String? = "Notice") {
     if (!_uiState.value.isAdminUnlocked) return
+    val cleanNotice = notice.trim().ifBlank { DEFAULT_HOME_NOTICE }
     viewModelScope.launch {
-      sessionStore?.saveAdminNotice(notice)
+      _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
+      sessionStore?.saveAdminNotice(cleanNotice)
+      val remoteRes = adminStatsRepository.publishNotice(title, cleanNotice)
+      val msg = when (remoteRes) {
+        is RepoResult.Success -> "Notice published live to Supabase & Home ticker."
+        is RepoResult.Error -> "Saved locally (Supabase publish skipped: ${remoteRes.message})"
+      }
       _uiState.update {
         it.copy(
-          noticeBannerText = notice.trim().ifBlank { DEFAULT_HOME_NOTICE },
-          actionMessage = "Home notice announcement updated.",
+          isMutating = false,
+          noticeBannerText = cleanNotice,
+          actionMessage = msg,
         )
       }
     }
@@ -602,6 +990,60 @@ class AdminStatsViewModel(
     }
   }
 
+  fun uploadModeBanner(
+    modeKey: String,
+    modeLabel: String,
+    bytes: ByteArray,
+    mimeType: String,
+    extension: String,
+    onUploaded: ((String) -> Unit)? = null,
+  ) {
+    if (!_uiState.value.isAdminUnlocked) return
+    if (_uiState.value.uploadingBannerKey != null) return
+    val cleanKey = modeKey.trim().lowercase()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          uploadingBannerKey = cleanKey,
+          isMutating = true,
+          errorMessage = null,
+          actionMessage = null,
+        )
+      }
+      when (
+        val res = adminStatsRepository.uploadModeBanner(
+          modeKey = cleanKey,
+          bytes = bytes,
+          mimeType = mimeType,
+          extension = extension,
+        )
+      ) {
+        is RepoResult.Success -> {
+          val newUrl = res.data
+          sessionStore?.saveModeBannerUrl(cleanKey, newUrl)
+          _uiState.update { state ->
+            state.copy(
+              uploadingBannerKey = null,
+              isMutating = false,
+              modeBannerUrls = state.modeBannerUrls + (cleanKey to newUrl),
+              actionMessage = "Banner updated for $modeLabel.",
+            )
+          }
+          onUploaded?.invoke(newUrl)
+        }
+        is RepoResult.Error -> {
+          _uiState.update {
+            it.copy(
+              uploadingBannerKey = null,
+              isMutating = false,
+              errorMessage = res.message,
+            )
+          }
+        }
+      }
+    }
+  }
+
   fun clearMessages() {
     _uiState.update { it.copy(errorMessage = null, actionMessage = null) }
   }
@@ -616,3 +1058,53 @@ class AdminStatsViewModel(
     }
   }
 }
+
+fun computeAutoMatchPrize(tournament: Tournament, rank: Int, kills: Int): Pair<Double, String> {
+  val mode = tournament.mode.uppercase()
+  val pool = tournament.prize_pool
+  val fee = tournament.entry_fee
+
+  return when {
+    mode.contains("LONE WOLF") || tournament.max_slots <= 2 -> {
+      if (rank == 1) {
+        val prize = if (pool > 0.0) pool else (fee * 1.6).coerceAtLeast(8.0)
+        prize to "Auto formula: Winner Takes All — Rank #1 gets ₹${prize.toInt()}"
+      } else {
+        0.0 to "Auto formula: Winner Takes All — Rank #$rank gets ₹0"
+      }
+    }
+    mode.contains("PER KILL") -> {
+      val perKillRate = (fee * 0.8).coerceAtLeast(5.0)
+      val killPrize = kills * perKillRate
+      val rankBonus = if (rank == 1) (pool * 0.3).coerceAtLeast(10.0) else 0.0
+      val total = killPrize + rankBonus
+      total to "Auto formula: Per Kill ₹${perKillRate.toInt()}/kill ($kills kills) + Rank #$rank bonus ₹${rankBonus.toInt()}"
+    }
+    else -> {
+      when (rank) {
+        1 -> {
+          val prize = if (pool > 0.0) {
+            if (pool >= 100.0) 40.0 else (pool * 0.5)
+          } else (fee * 4.0).coerceAtLeast(20.0)
+          prize to "Auto formula: Survival Top 3 — Rank #1 gets ₹${prize.toInt()}"
+        }
+        2 -> {
+          val prize = if (pool > 0.0) {
+            if (pool >= 100.0) 25.0 else (pool * 0.3)
+          } else (fee * 2.5).coerceAtLeast(10.0)
+          prize to "Auto formula: Survival Top 3 — Rank #2 gets ₹${prize.toInt()}"
+        }
+        3 -> {
+          val prize = if (pool > 0.0) {
+            if (pool >= 100.0) 20.0 else (pool * 0.2)
+          } else (fee * 1.5).coerceAtLeast(5.0)
+          prize to "Auto formula: Survival Top 3 — Rank #3 gets ₹${prize.toInt()}"
+        }
+        else -> {
+          0.0 to "Auto formula: Outside prize cutoff (Rank #$rank)"
+        }
+      }
+    }
+  }
+}
+

@@ -5,6 +5,7 @@ import com.example.data.local.SessionStore
 import com.example.data.model.Notice
 import com.example.data.model.Profile
 import com.example.data.model.Tournament
+import com.example.data.model.TournamentEntry
 import com.squareup.moshi.Moshi
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +53,12 @@ sealed class RealtimeEvent {
     val newRecord: Profile?,
   ) : RealtimeEvent()
 
+  data class ParticipantChanged(
+    val eventType: String,
+    val tournamentId: String?,
+    val entry: TournamentEntry?,
+  ) : RealtimeEvent()
+
   data object Reconnected : RealtimeEvent()
 }
 
@@ -90,6 +97,7 @@ class SupabaseRealtimeClient(
     )
   )
   private val tournamentAdapter = moshi.adapter(Tournament::class.java)
+  private val tournamentEntryAdapter = moshi.adapter(TournamentEntry::class.java)
   private val noticeAdapter = moshi.adapter(Notice::class.java)
   private val profileAdapter = moshi.adapter(Profile::class.java)
 
@@ -297,6 +305,15 @@ class SupabaseRealtimeClient(
       filter = "id=eq.$userId",
       token = token,
     )
+
+    val participantsTopic = "realtime:public:tournament_participants"
+    sendJoinLocked(
+      webSocket = webSocket,
+      topic = participantsTopic,
+      table = "tournament_participants",
+      filter = null,
+      token = token,
+    )
   }
 
   private fun sendJoinLocked(
@@ -458,6 +475,21 @@ class SupabaseRealtimeClient(
             )
           )
         }
+      }
+      "tournament_participants" -> {
+        val entry = recordMap?.let {
+          runCatching { tournamentEntryAdapter.fromJson(mapAdapter.toJson(it)) }.getOrNull()
+        }
+        val tournamentId = entry?.tournament_id?.takeIf { it.isNotBlank() }
+          ?: (recordMap?.get("tournament_id") as? String)?.takeIf { it.isNotBlank() }
+          ?: (oldRecordMap?.get("tournament_id") as? String)?.takeIf { it.isNotBlank() }
+        _events.tryEmit(
+          RealtimeEvent.ParticipantChanged(
+            eventType = changeType,
+            tournamentId = tournamentId,
+            entry = entry,
+          )
+        )
       }
     }
   }
