@@ -19,11 +19,11 @@ android {
     versionCode = 1
     versionName = "1.0"
 
-    buildConfigField("String", "SUPABASE_URL", "\"https://noiggijdiprjgyxqepyo.supabase.co\"")
+    buildConfigField("String", "SUPABASE_URL", "\https://hhsfgevaggrjuqdwodxu.supabase.co\"")
     buildConfigField(
       "String",
       "SUPABASE_PUBLISHABLE_KEY",
-      "\"sb_publishable_cUxOmHVjSYwNpWCtrMXs7w_1Cm_4oxB\"",
+      "\"sb_publishable_M60tXY-fV3XzjWtK6xgw1w_UtEv0ZnR\"",
     )
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
