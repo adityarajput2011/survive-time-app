@@ -126,14 +126,24 @@ fun HomeScreen(
     null
   }
 
-  val availableTournaments = androidx.compose.runtime.remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
-    matchesState.tournaments.filterNot { it.resolvedId() in matchesState.joinedTournamentIds }
-  }
-  val totalTournaments = if (matchesState.selectedModeFilter == null && matchesState.tournaments.isNotEmpty()) {
+  val activeLobbyStatuses = setOf("upcoming", "open", "live")
+
+val availableTournaments = remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
+    matchesState.tournaments.filter { tournament ->
+        val status = tournament.status.trim().lowercase()
+        !tournament.isResolved() &&
+            status in activeLobbyStatuses &&
+            tournament.id !in matchesState.joinedTournamentIds
+    }
+}
+
+val totalTournaments = if (matchesState.selectedModeFilter == null && matchesState.tournaments.isNotEmpty()) {
     availableTournaments.size
-  } else {
+} else {
     matchesState.totalCount?.toInt() ?: availableTournaments.size
-  }
+}
+
+ 
   val freeMatchesCount = availableTournaments.count {
     it.entry_fee <= 0.0 || it.mode.contains("free", ignoreCase = true)
   }
