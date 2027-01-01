@@ -215,25 +215,16 @@ begin
     );
   end if;
 
-  -- Write audit row to public.wallet_transactions (positive amount + direction='debit')
+  -- Write audit row to public.wallet_transactions (integer amount, no direction column)
   if to_regclass('public.wallet_transactions') is not null then
     insert into public.wallet_transactions (
-      user_id, direction, type, bucket, amount, balance_after,
-      title, subtitle, reason, description, status, request_id, created_by
+      user_id, type, status, amount, request_id
     ) values (
       v_uid,
-      'debit',
       'withdrawal',
-      'winnings',
-      v_amount,
-      v_new_total,
-      'Withdrawal Request Held',
-      v_method_label || ' • Held from Winnings • PENDING',
-      'Withdrawal escrow hold (' || v_method_label || ')',
-      'Held from Winnings for ' || v_method_label || ' payout',
       'HELD',
-      v_req.id,
-      v_uid
+      round(v_amount)::integer,
+      v_req.id
     );
   end if;
 
@@ -329,17 +320,13 @@ begin
 
       if to_regclass('public.wallet_transactions') is not null then
         insert into public.wallet_transactions (
-          user_id, direction, type, bucket, amount, balance_after,
-          title, subtitle, reason, description, status, request_id, created_by
+          user_id, type, status, amount, request_id
         ) values (
-          v_req.user_id, 'credit', 'deposit', 'deposit', v_req.amount, v_new_total,
-          'UPI Deposit Approved',
-          'Deposit Credit • APPROVED' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
-          coalesce(v_clean_note, 'UPI Deposit Approved'),
-          coalesce(v_clean_note, 'UPI Deposit Approved'),
+          v_req.user_id,
+          'deposit',
           'APPROVED',
-          v_req.id,
-          auth.uid()
+          round(v_req.amount)::integer,
+          v_req.id
         );
       end if;
 
@@ -358,10 +345,9 @@ begin
         -- Funds were already locked/deducted at request time: DO NOT deduct a second time.
         if to_regclass('public.wallet_transactions') is not null then
           update public.wallet_transactions
-          set status = 'PAID',
-              subtitle = coalesce(v_clean_note, 'Paid • Winnings Escrow Settled')
+          set status = 'PAID'
           where request_id = v_req.id
-            and lower(direction) = 'debit';
+            and lower(coalesce(type, '')) = 'withdrawal';
         end if;
       else
         -- Legacy pre-escrow pending request: deduct once safely now.
@@ -380,17 +366,13 @@ begin
 
         if to_regclass('public.wallet_transactions') is not null then
           insert into public.wallet_transactions (
-            user_id, direction, type, bucket, amount, balance_after,
-            title, subtitle, reason, description, status, request_id, created_by
+            user_id, type, status, amount, request_id
           ) values (
-            v_req.user_id, 'debit', 'withdrawal', 'winnings', v_req.amount, v_new_total,
-            'Withdrawal Approved',
-            'Winnings Debit • PAID' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
-            coalesce(v_clean_note, 'Withdrawal Approved'),
-            coalesce(v_clean_note, 'Withdrawal Approved'),
+            v_req.user_id,
+            'withdrawal',
             'PAID',
-            v_req.id,
-            auth.uid()
+            round(v_req.amount)::integer,
+            v_req.id
           );
         end if;
 
@@ -442,25 +424,16 @@ begin
             update public.wallet_transactions
             set status = 'REFUNDED'
             where request_id = v_req.id
-              and lower(direction) = 'debit';
+              and lower(coalesce(type, '')) = 'withdrawal';
 
             insert into public.wallet_transactions (
-              user_id, direction, type, bucket, amount, balance_after,
-              title, subtitle, reason, description, status, request_id, created_by
+              user_id, type, status, amount, request_id
             ) values (
               v_req.user_id,
-              'credit',
               'refund',
-              'winnings',
-              v_req.amount,
-              v_new_total,
-              'Withdrawal Rejected Refund',
-              'Winnings Refund • REFUNDED' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
-              coalesce(v_clean_note, 'Refund for rejected withdrawal request'),
-              'Escrow amount refunded to Winnings balance',
               'REFUNDED',
-              v_req.id,
-              auth.uid()
+              round(v_req.amount)::integer,
+              v_req.id
             );
           end if;
 
