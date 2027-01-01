@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +69,8 @@ import com.example.R
 import com.example.data.model.AppConfig
 import com.example.data.model.DEFAULT_SUPPORT_EMAIL
 import com.example.data.model.Profile
+import com.example.data.model.isActiveLobby
+import com.example.data.model.isFreeMatch
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.SpinningRefreshIconButton
@@ -126,28 +129,22 @@ fun HomeScreen(
     null
   }
 
-  val activeLobbyStatuses = setOf("upcoming", "open", "live")
-
-val availableTournaments = remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
-    matchesState.tournaments.filter { tournament ->
-        val status = tournament.status.trim().lowercase()
-        !tournament.isResolved() &&
-            status in activeLobbyStatuses &&
-            tournament.id !in matchesState.joinedTournamentIds
+  val availableTournaments = remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
+    matchesState.tournaments.filter {
+      it.isActiveLobby() && it.resolvedId() !in matchesState.joinedTournamentIds
     }
-}
-
-val totalTournaments = if (matchesState.selectedModeFilter == null && matchesState.tournaments.isNotEmpty()) {
-    availableTournaments.size
-} else {
-    matchesState.totalCount?.toInt() ?: availableTournaments.size
-}
-
- 
-  val freeMatchesCount = availableTournaments.count {
-    it.entry_fee <= 0.0 || it.mode.contains("free", ignoreCase = true)
   }
-  val noticesList = androidx.compose.runtime.remember(
+  val totalTournaments = if (matchesState.selectedModeFilter == null) {
+    availableTournaments.size
+  } else {
+    matchesState.activeLobbyCount
+  }
+  val freeMatchesCount = if (matchesState.selectedModeFilter == null) {
+    availableTournaments.count { it.isFreeMatch() }
+  } else {
+    matchesState.activeFreeLobbyCount
+  }
+  val noticesList = remember(
     matchesState.notices,
     noticeText,
     freeMatchesCount,
