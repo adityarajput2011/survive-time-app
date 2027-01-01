@@ -411,7 +411,16 @@ fun SurviveTimeRoot(
     }
   }
 
-  // Subscribe to Realtime events (tournaments, notices, profiles, reconnects)
+  val isAuthorizedAdmin = remember(authState.profile) {
+    isAuthorizedAdminProfile(authState.profile)
+  }
+
+  // Toggle unfiltered admin realtime channels strictly when authorized admin console is unlocked
+  LaunchedEffect(isAuthorizedAdmin, adminStatsState.isAdminUnlocked) {
+    container.realtimeClient.setAdminMonitoring(isAuthorizedAdmin && adminStatsState.isAdminUnlocked)
+  }
+
+  // Subscribe to Realtime events (tournaments, notices, profiles, wallets, reconnects)
   LaunchedEffect(authState.userId) {
     container.realtimeClient.events.collect { event ->
       when (event) {
@@ -433,6 +442,22 @@ fun SurviveTimeRoot(
             authViewModel.applyRealtimeProfile(record)
           }
           authViewModel.refreshProfile(silent = true)
+          walletViewModel.loadRequests(currentUserIdState, silent = true)
+          if (currentAdminUnlockedState) {
+            adminStatsViewModel.loadDashboard(silent = true)
+          }
+        }
+        is RealtimeEvent.WalletChanged -> {
+          authViewModel.refreshProfile(silent = true)
+          walletViewModel.loadRequests(currentUserIdState, silent = true)
+          if (currentAdminUnlockedState) {
+            adminStatsViewModel.loadDashboard(silent = true)
+          }
+        }
+        is RealtimeEvent.AdminDataChanged -> {
+          if (currentAdminUnlockedState) {
+            adminStatsViewModel.loadDashboard(silent = true)
+          }
         }
         is RealtimeEvent.Reconnected -> {
           authViewModel.refreshProfile(silent = true)
@@ -541,9 +566,6 @@ fun SurviveTimeRoot(
   }
 
   val playerIgn = authState.profile?.in_game_name?.takeIf { it.isNotBlank() } ?: "Survivor"
-  val isAuthorizedAdmin = remember(authState.profile) {
-    isAuthorizedAdminProfile(authState.profile)
-  }
 
   BoxWithConstraints(
     modifier = Modifier
@@ -882,6 +904,11 @@ fun SurviveTimeRoot(
                     withdrawableBalance = withdrawableBalance,
                     appConfig = appConfig,
                     onSuccess = { msg ->
+                      authViewModel.refreshProfile(silent = true)
+                      walletViewModel.loadRequests(authState.userId, silent = true)
+                      if (currentAdminUnlockedState) {
+                        adminStatsViewModel.loadDashboard(silent = true)
+                      }
                       scope.launch { snackbarHostState.showSnackbar(msg) }
                     },
                   )
@@ -1014,12 +1041,39 @@ fun SurviveTimeRoot(
                 onOpenTournamentPlayers = adminStatsViewModel::openTournamentPlayers,
                 onCloseTournamentPlayers = adminStatsViewModel::closeTournamentPlayers,
                 onModerateWalletRequest = { id, newStatus, adminNote ->
-                  adminStatsViewModel.moderateWalletRequest(id, newStatus, adminNote)
-                  walletViewModel.loadRequests(authState.userId, silent = true)
+                  adminStatsViewModel.moderateWalletRequest(
+                    requestId = id,
+                    newStatus = newStatus,
+                    adminNote = adminNote,
+                    onSuccess = { updated, message ->
+                      scope.launch { snackbarHostState.showSnackbar(message) }
+                      if (updated.user_id == authState.userId || updated.user_id == authState.profile?.id) {
+                        authViewModel.refreshProfile(silent = true)
+                        walletViewModel.loadRequests(authState.userId, silent = true)
+                      }
+                    },
+                  )
                 },
                 onOpenManageWallet = adminStatsViewModel::openManagePlayerWallet,
                 onCloseManageWallet = adminStatsViewModel::closeManagePlayerWallet,
-                onAdjustPlayerWallet = adminStatsViewModel::adjustPlayerWallet,
+                onClearWalletError = adminStatsViewModel::clearWalletModalError,
+                onAdjustPlayerWallet = { playerId, isCredit, amount, countAsWinnings, reason ->
+                  adminStatsViewModel.adjustPlayerWallet(
+                    playerId = playerId,
+                    isCredit = isCredit,
+                    amount = amount,
+                    countAsWinnings = countAsWinnings,
+                    reason = reason,
+                    onSuccess = { updated, message ->
+                      scope.launch { snackbarHostState.showSnackbar(message) }
+                      if (updated.id == authState.userId || updated.id == authState.profile?.id) {
+                        authViewModel.applyRealtimeProfile(updated)
+                        authViewModel.refreshProfile(silent = true)
+                        walletViewModel.loadRequests(authState.userId, silent = true)
+                      }
+                    },
+                  )
+                },
                 onResetPlayerPassword = adminStatsViewModel::sendPlayerPasswordReset,
                 onRemovePlayerFromLeaderboard = adminStatsViewModel::removePlayerFromLeaderboard,
                 onClearOldTransactions = adminStatsViewModel::clearOldTransactions,

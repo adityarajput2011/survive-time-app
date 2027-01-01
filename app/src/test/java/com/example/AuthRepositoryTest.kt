@@ -177,9 +177,15 @@ class AuthRepositoryTest {
   @Test
   fun `signUp always upserts profile with 91 prefix and exposes exact Supabase error on failure`() = runTest {
     sessionStore.clearSession()
+    // Pre-signup phone lookup returns null across 10-digit, 91, and +91 variants (no existing account)
+    responses.add(200 to "null")
+    responses.add(200 to "null")
+    responses.add(200 to "null")
     responses.add(
       200 to """{"access_token":"tok_new","refresh_token":"ref_new","expires_in":3600,"user":{"id":"user_99","email":"new@gmail.com"}}"""
     )
+    // Pre-upsert getProfile check returns empty list (no existing profile yet)
+    responses.add(200 to "[]")
     responses.add(
       403 to """{"code":"42501","message":"new row violates row-level security policy for table \"profiles\""}"""
     )
@@ -200,17 +206,77 @@ class AuthRepositoryTest {
     )
 
     val recorded = requests.toList()
-    assertEquals(2, recorded.size)
-    assertEquals("/auth/v1/signup", recorded[0].path)
-    assertEquals("/rest/v1/profiles?on_conflict=id", recorded[1].path)
-    assertTrue(recorded[1].body.contains(""""id":"user_99""""))
-    assertTrue(recorded[1].body.contains(""""phone":"919876543210""""))
-    assertTrue(recorded[1].body.contains(""""email":"new@gmail.com""""))
-    assertTrue(recorded[1].body.contains(""""in_game_name":"BlazeFF""""))
-    assertTrue(recorded[1].body.contains(""""free_fire_uid":"99887766""""))
+    assertEquals(6, recorded.size)
+    assertEquals("/rest/v1/rpc/lookup_auth_email_by_phone", recorded[0].path)
+    assertEquals("/auth/v1/signup", recorded[3].path)
+    assertTrue(recorded[4].path.startsWith("/rest/v1/profiles?id=eq.user_99"))
+    assertEquals("/rest/v1/profiles?on_conflict=id", recorded[5].path)
+    assertTrue(recorded[5].body.contains(""""id":"user_99""""))
+    assertTrue(recorded[5].body.contains(""""phone":"919876543210""""))
+    assertTrue(recorded[5].body.contains(""""email":"new@gmail.com""""))
+    assertTrue(recorded[5].body.contains(""""in_game_name":"BlazeFF""""))
+    assertTrue(recorded[5].body.contains(""""free_fire_uid":"99887766""""))
 
     // Session must NOT be persisted when profile upsert fails
     assertFalse(sessionStore.getCurrentSession().isAuthenticated)
+  }
+
+  @Test
+  fun `phone lookup checks 91 and +91 variants and distinguishes RLS error from account not found`() = runTest {
+    assertEquals("9876543210", authRepository.normalizeIndianDigits10("0091 98765-43210"))
+    assertEquals("9876543210", authRepository.normalizeIndianDigits10("0919876543210"))
+
+    // Variant fallback: 10-digit returns null, 91-prefixed returns email
+    responses.add(200 to "null")
+    responses.add(200 to "\"mapped@gmail.com\"")
+    val ok = authRepository.lookupMaskedEmailByPhone("9876543210")
+    assertTrue(ok is RepoResult.Success)
+    assertEquals("m***@gmail.com", (ok as RepoResult.Success).data)
+    assertTrue(requests.toList()[1].body.contains(""""p_phone":"919876543210""""))
+
+    // RLS 403 must NOT say "No registered account found"
+    requests.clear()
+    responses.add(403 to """{"code":"42501","message":"permission denied for function lookup_auth_email_by_phone"}""")
+    val rlsErr = authRepository.lookupMaskedEmailByPhone("9876543210")
+    assertTrue(rlsErr is RepoResult.Error)
+    val msg = (rlsErr as RepoResult.Error).message
+    assertFalse("Should not falsely report not found: $msg", msg.contains("No registered account found", ignoreCase = true))
+    assertTrue("Expected permission/RLS wording, got: $msg", msg.contains("RLS", ignoreCase = true))
+  }
+
+  @Test
+  fun `signUp blocks duplicate phone registration before creating account`() = runTest {
+    responses.add(200 to "\"existing@gmail.com\"")
+    val res = authRepository.signUp(
+      email = "another@gmail.com",
+      password = "password123",
+      inGameName = "DupPlayer",
+      freeFireUid = "11223344",
+      phone = "+91 98765 43210",
+    )
+    assertTrue(res is RepoResult.Error)
+    val msg = (res as RepoResult.Error).message
+    assertTrue("Expected duplicate warning, got: $msg", msg.contains("already registered", ignoreCase = true))
+    assertEquals(1, requests.size)
+  }
+
+  @Test
+  fun `refreshSessionIfNeeded preserves stored session on transient 503 error`() = runTest {
+    sessionStore.saveSession(
+      accessToken = "old_tok",
+      refreshToken = "valid_ref",
+      expiresAtEpochSec = 100L, // expired
+      userId = "user_persist",
+      userEmail = "persist@gmail.com",
+    )
+    responses.add(503 to """{"message":"Service temporarily unavailable"}""")
+
+    val refreshed = authRepository.refreshSessionIfNeeded()
+    assertFalse(refreshed)
+    val stored = sessionStore.getCurrentSession()
+    assertTrue(stored.hasRefreshableSession)
+    assertEquals("user_persist", stored.userId)
+    assertEquals("valid_ref", stored.refreshToken)
   }
 
   @Test

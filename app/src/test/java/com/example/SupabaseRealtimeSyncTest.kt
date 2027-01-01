@@ -33,6 +33,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import com.example.data.model.isActiveLobby
+import com.example.ui.viewmodel.AdminStatsUiState
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class SupabaseRealtimeSyncTest {
@@ -270,5 +273,128 @@ class SupabaseRealtimeSyncTest {
     // Wait briefly for initial session load
     vm.applyRealtimeProfile(Profile(id = "other_user", in_game_name = "Intruder", wallet_balance = 9999.0))
     assertTrue(vm.uiState.value.profile?.in_game_name != "Intruder")
+  }
+
+  @Test
+  fun `admin monitoring emits AdminDataChanged for other users without emitting ProfileChanged or WalletChanged`() = runTest {
+    val activeField = SupabaseRealtimeClient::class.java.getDeclaredField("activeUserId")
+    activeField.isAccessible = true
+    activeField.set(realtimeClient, "admin_me")
+
+    realtimeClient.setAdminMonitoring(true)
+
+    val emitted = mutableListOf<RealtimeEvent>()
+    val collectJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      realtimeClient.events.collect { emitted.add(it) }
+    }
+
+    realtimeClient.handleIncomingMessage(
+      """
+      {
+        "topic": "realtime:public:wallet_requests",
+        "event": "postgres_changes",
+        "payload": {
+          "data": {
+            "schema": "public",
+            "table": "wallet_requests",
+            "type": "INSERT",
+            "record": {
+              "id": "wr_other",
+              "user_id": "other_player",
+              "type": "withdrawal",
+              "amount": 50.0,
+              "status": "pending"
+            }
+          }
+        }
+      }
+      """.trimIndent()
+    )
+    realtimeClient.handleIncomingMessage(
+      """
+      {
+        "topic": "realtime:public:profiles",
+        "event": "postgres_changes",
+        "payload": {
+          "data": {
+            "schema": "public",
+            "table": "profiles",
+            "type": "UPDATE",
+            "record": {
+              "id": "other_player",
+              "wallet_balance": 100.0
+            }
+          }
+        }
+      }
+      """.trimIndent()
+    )
+
+    testScheduler.runCurrent()
+    collectJob.cancel()
+
+    assertTrue("Expected AdminDataChanged for wallet_requests, got: $emitted", emitted.any { it is RealtimeEvent.AdminDataChanged && it.table == "wallet_requests" })
+    assertTrue("Expected AdminDataChanged for profiles, got: $emitted", emitted.any { it is RealtimeEvent.AdminDataChanged && it.table == "profiles" })
+    assertFalse("Did not expect WalletChanged, got: $emitted", emitted.any { it is RealtimeEvent.WalletChanged })
+    assertFalse("Did not expect ProfileChanged, got: $emitted", emitted.any { it is RealtimeEvent.ProfileChanged })
+  }
+
+  @Test
+  fun `active lobby helpers and viewmodel counters exclude archived completed cancelled and draft matches`() = runTest {
+    val upcoming = Tournament(id = "t_up", title = "Open", mode = "Lone Wolf", entry_fee = 10.0, status = "upcoming")
+    val liveFree = Tournament(id = "t_live", title = "Free Live", mode = "Survival", entry_fee = 0.0, status = "LIVE")
+    val completed = Tournament(id = "t_comp", title = "Done", mode = "Survival", entry_fee = 10.0, status = "completed")
+    val archived = Tournament(id = "t_arch", title = "Old", mode = "Survival", entry_fee = 0.0, status = " archived ")
+    val cancelled = Tournament(id = "t_can", title = "Can", mode = "Per Kill", entry_fee = 10.0, status = "Cancelled")
+    val draft = Tournament(id = "t_draft", title = "Draft", mode = "Clash Squad", entry_fee = 10.0, status = "draft")
+    val ended = Tournament(id = "t_end", title = "End", mode = "Survival", entry_fee = 10.0, status = "ended")
+
+    assertTrue(upcoming.isActiveLobby())
+    assertTrue(liveFree.isActiveLobby())
+    assertFalse(completed.isActiveLobby())
+    assertFalse(archived.isActiveLobby())
+    assertFalse(cancelled.isActiveLobby())
+    assertFalse(draft.isActiveLobby())
+    assertFalse(ended.isActiveLobby())
+
+    val adminStateWithInactiveOnly = AdminStatsUiState(
+      tournaments = listOf(completed, archived, cancelled, draft, ended)
+    )
+    assertEquals(0, adminStateWithInactiveOnly.activeLobbiesCount)
+    assertEquals(0, adminStateWithInactiveOnly.totalMatchesCount)
+    assertEquals(0, adminStateWithInactiveOnly.upcomingMatchesCount)
+    assertEquals(2, adminStateWithInactiveOnly.completedMatchesCount)
+
+    val adminStateMixed = AdminStatsUiState(
+      tournaments = listOf(upcoming, liveFree, completed, archived, cancelled, draft)
+    )
+    assertEquals(2, adminStateMixed.activeLobbiesCount)
+    assertEquals(1, adminStateMixed.upcomingMatchesCount)
+    assertEquals(1, adminStateMixed.liveMatchesCount)
+
+    val authRepo = AuthRepository(supabaseClient, sessionStore)
+    val tournamentRepo = TournamentRepository(supabaseClient, authRepo)
+    val vm = MatchesViewModel(tournamentRepo)
+    repeat(8) { responses.add(200 to "[]") }
+
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", upcoming, "t_up"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", liveFree, "t_live"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", completed, "t_comp"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", archived, "t_arch"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", cancelled, "t_can"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", draft, "t_draft"))
+
+    assertEquals(2, vm.uiState.value.activeLobbyCount)
+    assertEquals(1, vm.uiState.value.activeFreeLobbyCount)
+    assertEquals(mapOf("Lone Wolf" to 1, "Survival" to 1), vm.uiState.value.modeLobbyCounts)
+
+    // Completing and archiving remaining active matches must bring counters strictly to 0
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("UPDATE", upcoming.copy(status = "completed"), "t_up"))
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("UPDATE", liveFree.copy(status = "archived"), "t_live"))
+
+    assertEquals(0, vm.uiState.value.activeLobbyCount)
+    assertEquals(0, vm.uiState.value.activeFreeLobbyCount)
+    assertTrue(vm.uiState.value.modeLobbyCounts.isEmpty())
+    assertTrue(vm.uiState.value.tournaments.isEmpty())
   }
 }

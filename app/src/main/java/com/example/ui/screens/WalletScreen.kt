@@ -131,11 +131,21 @@ fun WalletScreen(
 ) {
   BackHandler(enabled = !walletState.showQrDepositModal && !walletState.showWithdrawModal, onBack = onBack)
 
-  val breakdown = remember(profile?.wallet_balance, walletState.requests, userEntries) {
+  val breakdown = remember(
+    profile?.wallet_balance,
+    profile?.deposit_balance,
+    profile?.winning_balance,
+    walletState.requests,
+    walletState.ledgerEntries,
+    userEntries,
+  ) {
     computeWalletBalanceBreakdown(
       totalBalance = profile?.wallet_balance ?: 0.0,
       requests = walletState.requests,
       userEntries = userEntries,
+      profileDepositBalance = profile?.deposit_balance,
+      profileWinningBalance = profile?.winning_balance,
+      ledgerEntries = walletState.ledgerEntries,
     )
   }
 
@@ -1075,7 +1085,13 @@ private fun WalletRequestRow(request: WalletRequest) {
         val refLabel = if (isDeposit) {
           WalletRules.formatDepositRefLabel(request.utr_reference)
         } else {
-          WalletRules.formatWithdrawDestinationLabel(request.upi_id)
+          val escrowNote = when {
+            request.escrow_deducted == true && request.status.equals("pending", ignoreCase = true) -> " • Held from Winnings"
+            request.escrow_deducted == true && request.status.equals("rejected", ignoreCase = true) -> " • Refunded"
+            request.escrow_deducted == true && request.status.equals("approved", ignoreCase = true) -> " • Paid"
+            else -> ""
+          }
+          WalletRules.formatWithdrawDestinationLabel(request.upi_id) + escrowNote
         }
         Text(
           text = refLabel,
@@ -1098,12 +1114,17 @@ private fun WalletRequestRow(request: WalletRequest) {
           color = if (isDeposit) EmeraldVerified else Color.White,
         )
         Spacer(modifier = Modifier.height(4.dp))
+        val badgeText = when {
+          !isDeposit && request.status.equals("approved", ignoreCase = true) -> "PAID"
+          !isDeposit && request.status.equals("rejected", ignoreCase = true) && request.escrow_deducted == true -> "REFUNDED"
+          else -> request.status.uppercase()
+        }
         Surface(
           shape = RoundedCornerShape(6.dp),
           color = statusBg,
         ) {
           Text(
-            text = request.status.uppercase(),
+            text = badgeText,
             style = MaterialTheme.typography.labelSmall,
             color = statusColor,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1143,6 +1164,25 @@ fun buildUnifiedWalletHistory(
         !entry.tournament_id.isNullOrBlank()
       ) {
         return@filter true
+      }
+
+      val isExplicitAdminAdjust = reasonLower.startsWith("admin winnings credit") ||
+        reasonLower.startsWith("admin deposit credit") ||
+        reasonLower.startsWith("admin debit") ||
+        reasonLower.contains("withdrawal rejected refund")
+      if (isExplicitAdminAdjust) {
+        return@filter true
+      }
+
+      val isWithdrawHoldEcho = reasonLower.startsWith("withdrawal request held") &&
+        requests.any { req ->
+          req.type.equals("withdrawal", ignoreCase = true) && (
+            (!entry.request_id.isNullOrBlank() && req.id == entry.request_id) ||
+              (abs(req.amount - abs(entry.amount)) < 0.01 && req.escrow_deducted == true)
+            )
+        }
+      if (isWithdrawHoldEcho) {
+        return@filter false
       }
 
       val isDepositApproveEcho = reasonLower == "upi deposit approved" &&
@@ -1236,8 +1276,17 @@ private fun WalletLedgerRow(
     !ledger.bucket.isNullOrBlank() -> "${ledger.bucket.replaceFirstChar { it.uppercase() }} Adjustment"
     else -> "Wallet Ledger"
   }
+  val explicitStatus = ledger.status?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+  val isAdminAdjust = titleText.startsWith("Admin ", ignoreCase = true)
   val (badgeText, badgeColor, badgeBg) = when {
     isTournamentJoin -> Triple("JOINED", ElectricCyanBright, DeepNeonBlueFill)
+    explicitStatus != null -> Triple(
+      explicitStatus,
+      if (isCredit) EmeraldVerified else AmberWarm,
+      if (isCredit) EmeraldContainer else AmberContainer,
+    )
+    isAdminAdjust && isCredit -> Triple("APPROVED", EmeraldVerified, EmeraldContainer)
+    isAdminAdjust -> Triple("COMPLETED", AmberWarm, AmberContainer)
     isCredit -> Triple("CREDIT", EmeraldVerified, EmeraldContainer)
     else -> Triple("DEBIT", AmberWarm, AmberContainer)
   }

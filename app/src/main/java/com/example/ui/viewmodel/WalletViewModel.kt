@@ -17,6 +17,7 @@ import com.example.ui.components.epochMillisToIsoUtc
 import com.example.ui.components.normalizeModeLabel
 import com.example.ui.components.parseIsoToEpochMillis
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -71,26 +72,66 @@ fun computeWalletBalanceBreakdown(
   totalBalance: Double,
   requests: List<WalletRequest>,
   userEntries: Collection<TournamentEntry>,
+  profileDepositBalance: Double? = null,
+  profileWinningBalance: Double? = null,
+  ledgerEntries: List<WalletLedgerEntry> = emptyList(),
 ): WalletBalanceBreakdown {
   val safeTotal = totalBalance.coerceAtLeast(0.0)
-  val totalWon = userEntries.sumOf { (it.payout ?: 0.0).coerceAtLeast(0.0) }
-  val playedMatches = userEntries.size
-  val approvedDeposits = requests
-    .filter { it.type.equals("deposit", ignoreCase = true) && it.status.equals("approved", ignoreCase = true) }
-    .sumOf { it.amount.coerceAtLeast(0.0) }
-  val usedWithdrawals = requests
-    .filter {
-      it.type.equals("withdrawal", ignoreCase = true) &&
-        (it.status.equals("approved", ignoreCase = true) || it.status.equals("pending", ignoreCase = true))
+  val matchPayoutTotal = userEntries.sumOf { (it.payout ?: 0.0).coerceAtLeast(0.0) }
+  val adminWinningsCredits = ledgerEntries
+    .filter { entry ->
+      val titleLower = entry.resolvedTitle().orEmpty().lowercase(Locale.US)
+      val typeLower = entry.type.orEmpty().lowercase(Locale.US)
+      entry.resolvedDirection().equals("credit", ignoreCase = true) &&
+        entry.bucket.equals("winnings", ignoreCase = true) &&
+        entry.tournament_id.isNullOrBlank() &&
+        typeLower != "refund" &&
+        !titleLower.startsWith("match prize") &&
+        !titleLower.startsWith("tournament prize") &&
+        !titleLower.contains("withdrawal rejected refund") &&
+        !titleLower.contains("match refund")
     }
-    .sumOf { it.amount.coerceAtLeast(0.0) }
+    .sumOf { abs(it.amount) }
+  val totalWon = matchPayoutTotal + adminWinningsCredits
+  val playedMatches = userEntries.size
 
-  val winningBalance = when {
-    totalWon > 0.0 -> (totalWon - usedWithdrawals).coerceIn(0.0, safeTotal)
-    approvedDeposits > 0.0 -> (safeTotal - minOf(safeTotal, approvedDeposits)).coerceAtLeast(0.0)
-    else -> safeTotal
+  val bothBucketsUninitialized = (profileDepositBalance ?: 0.0) <= 0.001 &&
+    (profileWinningBalance ?: 0.0) <= 0.001 &&
+    safeTotal > 0.001
+  val hasServerBuckets = (profileDepositBalance != null || profileWinningBalance != null) &&
+    !bothBucketsUninitialized
+  val winningBalance: Double
+  val depositBalance: Double
+  if (hasServerBuckets) {
+    winningBalance = (profileWinningBalance ?: 0.0).coerceIn(0.0, safeTotal)
+    depositBalance = if (profileDepositBalance != null) {
+      val clampedDep = profileDepositBalance.coerceIn(0.0, safeTotal)
+      if (abs((clampedDep + winningBalance) - safeTotal) < 0.01) {
+        clampedDep
+      } else {
+        (safeTotal - winningBalance).coerceAtLeast(0.0)
+      }
+    } else {
+      (safeTotal - winningBalance).coerceAtLeast(0.0)
+    }
+  } else {
+    val approvedDeposits = requests
+      .filter { it.type.equals("deposit", ignoreCase = true) && it.status.equals("approved", ignoreCase = true) }
+      .sumOf { it.amount.coerceAtLeast(0.0) }
+    val usedWithdrawals = requests
+      .filter {
+        it.type.equals("withdrawal", ignoreCase = true) &&
+          (it.status.equals("approved", ignoreCase = true) || it.status.equals("pending", ignoreCase = true))
+      }
+      .sumOf { it.amount.coerceAtLeast(0.0) }
+
+    winningBalance = when {
+      totalWon > 0.0 -> (totalWon - usedWithdrawals).coerceIn(0.0, safeTotal)
+      approvedDeposits > 0.0 -> (safeTotal - minOf(safeTotal, approvedDeposits)).coerceAtLeast(0.0)
+      else -> safeTotal
+    }
+    depositBalance = (safeTotal - winningBalance).coerceAtLeast(0.0)
   }
-  val depositBalance = (safeTotal - winningBalance).coerceAtLeast(0.0)
 
   return WalletBalanceBreakdown(
     totalBalance = safeTotal,
@@ -113,6 +154,7 @@ data class WalletUiState(
   val withdrawAmountText: String = "50",
   val withdrawUpiId: String = "",
   val withdrawEmail: String = "",
+  val pendingWithdrawIdempotencyKey: String? = null,
   val modalErrorMessage: String? = null,
   val isLoading: Boolean = false,
   val isRefreshing: Boolean = false,
@@ -165,7 +207,16 @@ class WalletViewModel(
           val fetchedLedger = (ledgerResult as? RepoResult.Success)?.data
           _uiState.update { current ->
             val mergedLedger = if (fetchedLedger != null) {
-              val pendingLocalJoins = current.ledgerEntries.filter { local ->
+              val pendingLocalRows = current.ledgerEntries.filter { local ->
+                if (local.id.startsWith("local_withdraw_hold_")) {
+                  val localReqId = local.request_id?.trim().orEmpty()
+                  val matchedOnServer = fetchedLedger.any { remote ->
+                    (localReqId.isNotEmpty() && remote.request_id == localReqId) ||
+                      (remote.resolvedTitle().orEmpty().contains("Withdrawal Request Held", ignoreCase = true) &&
+                        abs(abs(remote.amount) - abs(local.amount)) < 0.01)
+                  }
+                  return@filter !matchedOnServer
+                }
                 if (!local.id.startsWith("local_join_")) return@filter false
                 val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
                 val matchedOnServer = fetchedLedger.any { remote ->
@@ -181,7 +232,7 @@ class WalletViewModel(
                 }
                 !matchedOnServer
               }
-              pendingLocalJoins + fetchedLedger
+              pendingLocalRows + fetchedLedger
             } else {
               current.ledgerEntries
             }
@@ -277,7 +328,16 @@ class WalletViewModel(
       val nextRequests = if (requestsResult is RepoResult.Success) requestsResult.data else current.requests
       val nextLedger = if (ledgerResult is RepoResult.Success) {
         val fetchedLedger = ledgerResult.data
-        val pendingLocalJoins = current.ledgerEntries.filter { local ->
+        val pendingLocalRows = current.ledgerEntries.filter { local ->
+          if (local.id.startsWith("local_withdraw_hold_")) {
+            val localReqId = local.request_id?.trim().orEmpty()
+            val matchedOnServer = fetchedLedger.any { remote ->
+              (localReqId.isNotEmpty() && remote.request_id == localReqId) ||
+                (remote.resolvedTitle().orEmpty().contains("Withdrawal Request Held", ignoreCase = true) &&
+                  abs(abs(remote.amount) - abs(local.amount)) < 0.01)
+            }
+            return@filter !matchedOnServer
+          }
           if (!local.id.startsWith("local_join_")) return@filter false
           val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
           val matchedOnServer = fetchedLedger.any { remote ->
@@ -293,7 +353,7 @@ class WalletViewModel(
           }
           !matchedOnServer
         }
-        pendingLocalJoins + fetchedLedger
+        pendingLocalRows + fetchedLedger
       } else {
         current.ledgerEntries
       }
@@ -538,9 +598,11 @@ class WalletViewModel(
   }
 
   fun closeWithdrawModal() {
+    if (_uiState.value.isSubmitting) return
     _uiState.update {
       it.copy(
         showWithdrawModal = false,
+        pendingWithdrawIdempotencyKey = null,
         modalErrorMessage = null,
       )
     }
@@ -550,6 +612,7 @@ class WalletViewModel(
     _uiState.update {
       it.copy(
         withdrawMethod = method,
+        pendingWithdrawIdempotencyKey = null,
         modalErrorMessage = null,
       )
     }
@@ -560,6 +623,7 @@ class WalletViewModel(
     _uiState.update {
       it.copy(
         withdrawAmountText = sanitized,
+        pendingWithdrawIdempotencyKey = null,
         modalErrorMessage = null,
       )
     }
@@ -569,6 +633,7 @@ class WalletViewModel(
     _uiState.update {
       it.copy(
         withdrawUpiId = raw,
+        pendingWithdrawIdempotencyKey = null,
         modalErrorMessage = null,
       )
     }
@@ -578,6 +643,7 @@ class WalletViewModel(
     _uiState.update {
       it.copy(
         withdrawEmail = raw,
+        pendingWithdrawIdempotencyKey = null,
         modalErrorMessage = null,
       )
     }
@@ -591,8 +657,10 @@ class WalletViewModel(
   ) {
     if (userId.isNullOrBlank()) return
     val state = _uiState.value
+    if (state.isSubmitting) return
+
     val amount = state.withdrawAmountText.trim().toDoubleOrNull()
-    if (amount == null || !WalletRules.isValidWithdrawAmount(amount, appConfig.minWithdraw, appConfig.maxWithdraw)) {
+    if (amount == null || !amount.isFinite() || !WalletRules.isValidWithdrawAmount(amount, appConfig.minWithdraw, appConfig.maxWithdraw)) {
       _uiState.update {
         it.copy(
           modalErrorMessage = "Withdrawal amount must be between ₹${appConfig.minWithdraw} and ₹${appConfig.maxWithdraw}."
@@ -600,7 +668,7 @@ class WalletViewModel(
       }
       return
     }
-    if (amount > withdrawableBalance) {
+    if (amount > withdrawableBalance + 0.001) {
       _uiState.update {
         it.copy(modalErrorMessage = "Requested amount exceeds your withdrawable winning balance.")
       }
@@ -621,8 +689,17 @@ class WalletViewModel(
       return
     }
 
+    val idempotencyKey = state.pendingWithdrawIdempotencyKey ?: UUID.randomUUID().toString()
     viewModelScope.launch {
-      _uiState.update { it.copy(isSubmitting = true, modalErrorMessage = null, errorMessage = null, successMessage = null) }
+      _uiState.update {
+        it.copy(
+          isSubmitting = true,
+          pendingWithdrawIdempotencyKey = idempotencyKey,
+          modalErrorMessage = null,
+          errorMessage = null,
+          successMessage = null,
+        )
+      }
       when (
         val result = walletRepository.submitWithdrawalRequest(
           userId = userId,
@@ -631,22 +708,52 @@ class WalletViewModel(
           method = state.withdrawMethod,
           minAmountInr = appConfig.minWithdraw,
           maxAmountInr = appConfig.maxWithdraw,
+          idempotencyKey = idempotencyKey,
         )
       ) {
         is RepoResult.Success -> {
+          val created = result.data
           val methodText = if (state.withdrawMethod == WithdrawMethod.REDEEM) "Redeem Code" else "UPI"
-          val msg = "$methodText withdrawal request submitted as pending verification."
+          val amountLabel = if (amount % 1.0 == 0.0) amount.toInt().toString() else String.format(Locale.US, "%.2f", amount)
+          val msg = "$methodText withdrawal of ₹$amountLabel submitted. Amount held from Winnings."
+          val holdEntry = WalletLedgerEntry(
+            id = "local_withdraw_hold_${created.id}",
+            user_id = userId,
+            direction = "debit",
+            type = "withdrawal",
+            bucket = "winnings",
+            amount = created.amount,
+            title = "Withdrawal Request Held",
+            subtitle = "$methodText • Held from Winnings • PENDING",
+            reason = "Withdrawal escrow hold ($methodText)",
+            status = "HELD",
+            request_id = created.id,
+            created_at = created.created_at ?: epochMillisToIsoUtc(clockMs()),
+          )
           _uiState.update { current ->
+            val nextRequests = if (current.requests.any { it.id == created.id }) {
+              current.requests.map { if (it.id == created.id) created else it }
+            } else {
+              listOf(created) + current.requests
+            }
+            val nextLedger = if (current.ledgerEntries.any { it.request_id == created.id && it.resolvedDirection() == "debit" }) {
+              current.ledgerEntries
+            } else {
+              listOf(holdEntry) + current.ledgerEntries
+            }
             current.copy(
               isSubmitting = false,
-              requests = listOf(result.data) + current.requests,
+              requests = nextRequests,
+              ledgerEntries = nextLedger,
               showWithdrawModal = false,
+              pendingWithdrawIdempotencyKey = null,
               withdrawAmountText = "",
               withdrawUpiId = "",
               modalErrorMessage = null,
               successMessage = msg,
             )
           }
+          loadRequests(userId = userId, silent = true)
           onSuccess(msg)
         }
         is RepoResult.Error -> {

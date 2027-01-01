@@ -209,6 +209,7 @@ fun AdminStatsScreen(
   onModerateWalletRequest: (id: String, newStatus: String, adminNote: String?) -> Unit,
   onOpenManageWallet: (Profile) -> Unit = {},
   onCloseManageWallet: () -> Unit = {},
+  onClearWalletError: () -> Unit = {},
   onAdjustPlayerWallet: (playerId: String, isCredit: Boolean, amount: Double, countAsWinnings: Boolean, reason: String?) -> Unit = { _, _, _, _, _ -> },
   onResetPlayerPassword: (Profile) -> Unit = {},
   onRemovePlayerFromLeaderboard: (Profile) -> Unit = {},
@@ -372,8 +373,8 @@ fun AdminStatsScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           AdminTopStatCard(
-            value = state.totalMatchesCount.toString(),
-            label = "Matches",
+            value = state.activeLobbiesCount.toString(),
+            label = "Active Lobbies",
             subLabel = "${state.upcomingMatchesCount}U • ${state.liveMatchesCount}L • ${state.completedMatchesCount}C",
             valueColor = ElectricCyanNeon,
             borderColor = ElectricCyanNeon.copy(alpha = 0.65f),
@@ -548,6 +549,9 @@ fun AdminStatsScreen(
               AdminPlayersTabContentV2(
                 exactCount = state.registeredPlayerCount,
                 players = state.players,
+                walletRequests = state.walletRequests,
+                walletTransactionsByUserId = state.walletTransactionsByUserId,
+                entriesByUserId = state.entriesByUserId,
                 bannedPhones = state.bannedPhones,
                 isMutating = state.isMutating,
                 onManageWallet = onOpenManageWallet,
@@ -765,7 +769,12 @@ fun AdminStatsScreen(
   state.managingWalletPlayer?.let { targetPlayer ->
     ManagePlayerWalletSheet(
       player = targetPlayer,
+      walletRequests = state.walletRequests.filter { it.user_id == targetPlayer.id },
+      walletLedgerEntries = state.walletTransactionsByUserId[targetPlayer.id].orEmpty(),
+      playerEntries = state.entriesByUserId[targetPlayer.id].orEmpty(),
       isSubmitting = state.isMutatingWallet,
+      walletError = state.walletModalError,
+      onClearError = onClearWalletError,
       onDismiss = onCloseManageWallet,
       onSubmit = { isCredit, amount, countAsWinnings, reason ->
         onAdjustPlayerWallet(targetPlayer.id, isCredit, amount, countAsWinnings, reason)

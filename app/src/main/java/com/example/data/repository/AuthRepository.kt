@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
 import com.example.data.local.SessionStore
 import com.example.data.local.StoredSession
 import com.example.data.model.AuthRecoverRequest
@@ -16,11 +17,15 @@ import com.example.data.model.ProfileUpdateRequest
 import com.example.data.model.StorageSignRequest
 import com.example.data.remote.SupabaseClient
 import com.google.firebase.messaging.FirebaseMessaging
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Response
@@ -29,6 +34,33 @@ sealed class ChangePasswordResult {
   data class Success(val message: String) : ChangePasswordResult()
   data class WrongCurrentPassword(val message: String) : ChangePasswordResult()
   data class Error(val message: String) : ChangePasswordResult()
+}
+
+/**
+ * Shared Indian phone normalizer used across Sign Up, Login, Forgot/Change Password, and Admin checks.
+ * Strips all non-digits and handles optional 0 / 91 / +91 / 091 / 0091 prefixes uniformly.
+ */
+fun normalizeIndianPhone10(raw: String?): String {
+  val digits = raw.orEmpty().filter { it.isDigit() }
+  return when {
+    digits.length == 10 -> digits
+    digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+    digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+    digits.length == 13 && digits.startsWith("091") -> digits.drop(3)
+    digits.length == 14 && digits.startsWith("0091") -> digits.drop(4)
+    digits.length > 10 -> digits.takeLast(10)
+    else -> digits
+  }
+}
+
+private sealed class PhoneLookupResult {
+  data class Found(val email: String) : PhoneLookupResult()
+  data class NotFound(val digits10: String, val message: String) : PhoneLookupResult()
+  data class Failure(
+    val message: String,
+    val isMissingRpc: Boolean = false,
+    val isUnauthorized: Boolean = false,
+  ) : PhoneLookupResult()
 }
 
 fun maskEmailAddress(email: String): String {
@@ -54,18 +86,9 @@ class AuthRepository(
 
   /**
    * Extracts normalized 10-digit Indian mobile digits from user input
-   * (e.g. "+91 98765 43210", "09876543210", "919876543210", "9876543210" -> "9876543210").
+   * (e.g. "+91 98765 43210", "09876543210", "919876543210", "00919876543210" -> "9876543210").
    */
-  fun normalizeIndianDigits10(raw: String): String {
-    val digits = raw.filter { it.isDigit() }
-    return when {
-      digits.length == 10 -> digits
-      digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
-      digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
-      digits.length > 10 -> digits.takeLast(10)
-      else -> digits
-    }
-  }
+  fun normalizeIndianDigits10(raw: String): String = normalizeIndianPhone10(raw)
 
   /**
    * Formats phone number as `'91' + digits10` (e.g. "919876543210").
@@ -98,27 +121,130 @@ class AuthRepository(
     }
   }
 
-  private suspend fun lookupEmailByPhoneRpc(rawPhone: String): RepoResult<String> {
-    val digits10 = normalizeIndianDigits10(rawPhone)
-    if (digits10.length != 10) {
-      return RepoResult.Error("Enter a valid 10-digit Indian mobile number.")
-    }
-    val response = client.restApi.lookupAuthEmailByPhone(
-      LookupAuthEmailByPhoneRequest(p_phone = digits10)
-    )
-    if (!response.isSuccessful) {
-      return RepoResult.Error(
-        client.parseErrorMessage(response, "Phone lookup failed.")
+  private fun isNetworkException(e: Exception): Boolean =
+    e is IOException || e is SocketTimeoutException || e is UnknownHostException
+
+  private fun classifyLookupFailure(
+    code: Int,
+    rawCode: String?,
+    message: String,
+  ): PhoneLookupResult.Failure {
+    val isMissingRpc = code == 404 ||
+      rawCode.equals("PGRST202", ignoreCase = true) ||
+      message.contains("could not find the function", ignoreCase = true)
+    return when {
+      isMissingRpc -> PhoneLookupResult.Failure(
+        message = "Phone lookup service unavailable on Supabase (missing lookup_auth_email_by_phone RPC). Sign in with your Gmail address or run the SQL setup.",
+        isMissingRpc = true,
+      )
+      code == 401 -> PhoneLookupResult.Failure(
+        message = "Session/authorization error while verifying mobile number (HTTP 401). Please retry or sign in with your Gmail address.",
+        isUnauthorized = true,
+      )
+      code == 403 || rawCode.equals("42501", ignoreCase = true) -> PhoneLookupResult.Failure(
+        message = "Supabase permission/RLS error while looking up mobile number ($message). Please sign in with your Gmail address.",
+      )
+      code >= 500 -> PhoneLookupResult.Failure(
+        message = "Supabase server error (HTTP $code) while looking up your mobile number. Please try again shortly.",
+      )
+      else -> PhoneLookupResult.Failure(
+        message = "Phone lookup failed: $message",
       )
     }
-    val raw = try {
-      response.body()?.string()
-    } catch (_: Exception) {
-      null
+  }
+
+  private suspend fun callPhoneLookupRpcOnce(phoneParam: String): PhoneLookupResult {
+    return try {
+      var response = client.restApi.lookupAuthEmailByPhone(
+        body = LookupAuthEmailByPhoneRequest(p_phone = phoneParam)
+      )
+      // If a stale/expired JWT in SessionStore caused HTTP 401 on an unauthenticated phone lookup, retry once with anon key.
+      if (response.code() == 401 && BuildConfig.SUPABASE_PUBLISHABLE_KEY.isNotBlank()) {
+        response = client.restApi.lookupAuthEmailByPhone(
+          body = LookupAuthEmailByPhoneRequest(p_phone = phoneParam),
+          authorization = "Bearer ${BuildConfig.SUPABASE_PUBLISHABLE_KEY}",
+        )
+      }
+      if (!response.isSuccessful) {
+        val parsed = client.parseRawRpcError(response, "Phone lookup failed.")
+        return classifyLookupFailure(response.code(), parsed.code, parsed.message)
+      }
+      val raw = try {
+        response.body()?.string()
+      } catch (e: Exception) {
+        return PhoneLookupResult.Failure(
+          message = "Network error reading phone lookup response. Please try again."
+        )
+      }
+      val email = parseLookupEmailResponse(raw)
+      if (email != null) {
+        PhoneLookupResult.Found(email)
+      } else {
+        PhoneLookupResult.NotFound(
+          digits10 = normalizeIndianDigits10(phoneParam),
+          message = "No registered account found for mobile number ${normalizeIndianDigits10(phoneParam)}.",
+        )
+      }
+    } catch (e: Exception) {
+      val msg = if (isNetworkException(e)) {
+        "Network error while looking up mobile number. Check your internet connection and try again."
+      } else {
+        "Error looking up mobile number: ${e.localizedMessage ?: "unexpected error"}"
+      }
+      PhoneLookupResult.Failure(message = msg)
     }
-    val email = parseLookupEmailResponse(raw)
-      ?: return RepoResult.Error("No registered account found for mobile number $digits10.")
-    return RepoResult.Success(email)
+  }
+
+  private suspend fun lookupEmailByPhoneInternal(
+    rawPhone: String,
+    useLocalCacheFallback: Boolean = true,
+  ): PhoneLookupResult {
+    val digits10 = normalizeIndianDigits10(rawPhone)
+    if (digits10.length != 10) {
+      return PhoneLookupResult.Failure("Enter a valid 10-digit Indian mobile number.")
+    }
+
+    val candidates = listOf(digits10, "91$digits10", "+91$digits10")
+    for (candidate in candidates) {
+      when (val res = callPhoneLookupRpcOnce(candidate)) {
+        is PhoneLookupResult.Found -> {
+          sessionStore.savePhoneEmailMapping("91$digits10", res.email)
+          return res
+        }
+        is PhoneLookupResult.NotFound -> continue
+        is PhoneLookupResult.Failure -> {
+          // Only fall back to cached phone-to-email mapping when RPC itself is missing (404/PGRST202)
+          if (res.isMissingRpc) {
+            val mapped = sessionStore.getEmailForPhone(digits10)
+            if (!mapped.isNullOrBlank() && mapped.contains("@")) {
+              return PhoneLookupResult.Found(mapped)
+            }
+          }
+          return res
+        }
+      }
+    }
+
+    // Check locally mapped auth identifier before concluding no account exists
+    if (useLocalCacheFallback) {
+      val mapped = sessionStore.getEmailForPhone(digits10)
+      if (!mapped.isNullOrBlank() && mapped.contains("@")) {
+        return PhoneLookupResult.Found(mapped)
+      }
+    }
+
+    return PhoneLookupResult.NotFound(
+      digits10 = digits10,
+      message = "No registered account found for mobile number $digits10.",
+    )
+  }
+
+  private suspend fun lookupEmailByPhoneRpc(rawPhone: String): RepoResult<String> {
+    return when (val res = lookupEmailByPhoneInternal(rawPhone)) {
+      is PhoneLookupResult.Found -> RepoResult.Success(res.email)
+      is PhoneLookupResult.NotFound -> RepoResult.Error(res.message)
+      is PhoneLookupResult.Failure -> RepoResult.Error(res.message, isUnauthorized = res.isUnauthorized)
+    }
   }
 
   suspend fun signInWithMobileOrEmail(identifier: String, password: String): RepoResult<Profile> {
@@ -213,6 +339,22 @@ class AuthRepository(
       val formattedPhone = "91$digits10"
       val cleanReferral = referralCode?.trim()?.uppercase()?.ifBlank { null }
 
+      // Prevent duplicate account creation if this normalized phone number already belongs to an account.
+      // Do not fall back to stale local device cache after the live RPC returns not found for all variants.
+      when (val existingPhoneCheck = lookupEmailByPhoneInternal(digits10, useLocalCacheFallback = false)) {
+        is PhoneLookupResult.Found -> {
+          return RepoResult.Error(
+            "An account is already registered with mobile number $digits10 (${maskEmailAddress(existingPhoneCheck.email)}). Please switch to Login instead."
+          )
+        }
+        is PhoneLookupResult.Failure -> {
+          if (!existingPhoneCheck.isMissingRpc) {
+            return RepoResult.Error(existingPhoneCheck.message)
+          }
+        }
+        is PhoneLookupResult.NotFound -> Unit
+      }
+
       val response = client.authApi.signUp(
         AuthSignUpRequest(
           email = cleanEmail,
@@ -226,12 +368,28 @@ class AuthRepository(
         )
       )
       if (!response.isSuccessful) {
+        val rawErr = client.parseErrorMessage(response, "Could not create account.")
+        val looksDuplicate = response.code() == 422 ||
+          rawErr.contains("already registered", ignoreCase = true) ||
+          rawErr.contains("already exists", ignoreCase = true) ||
+          rawErr.contains("duplicate", ignoreCase = true)
         return RepoResult.Error(
-          client.parseErrorMessage(response, "Could not create account.")
+          if (looksDuplicate) {
+            "An account with this email or mobile number already exists. Please switch to Login instead. ($rawErr)"
+          } else {
+            rawErr
+          }
         )
       }
       val body = response.body()
         ?: return RepoResult.Error("Empty sign-up response from server.")
+
+      // Supabase GoTrue returns an empty identities list when email already exists with confirmation enabled.
+      if (body.user?.identities != null && body.user.identities.isEmpty()) {
+        return RepoResult.Error(
+          "An account with this email already exists. Please switch to Login or reset your password."
+        )
+      }
 
       var accessToken = body.access_token
       var refreshToken = body.refresh_token
@@ -263,27 +421,64 @@ class AuthRepository(
         return RepoResult.Error("Supabase Auth did not return a valid session token or user ID.")
       }
 
-      // Always upsert profiles with id = user.id, phone = '91' + digits10, email, in_game_name, free_fire_uid
-      // before saving session so any Supabase upsert error is displayed immediately on AuthScreen.
-      val upsertPayload = ProfileInsertRequest(
-        id = userId,
-        email = userEmail,
-        phone = formattedPhone,
-        in_game_name = cleanIgn,
-        free_fire_uid = cleanUid,
-        wallet_balance = 0.0,
-      )
-      val upsertResponse = client.restApi.upsertProfile(
-        body = upsertPayload,
-        authorization = "Bearer $accessToken",
-      )
-      if (!upsertResponse.isSuccessful) {
-        return RepoResult.Error(
-          client.parseErrorMessage(upsertResponse, "Failed to upsert player profile.")
+      // Check whether a profile already exists so we NEVER overwrite existing wallet balances with 0.0.
+      val existingCheck = runCatching {
+        client.restApi.getProfile(
+          idFilter = "eq.$userId",
+          authorization = "Bearer $accessToken",
         )
+      }.getOrNull()
+      val existingProfile = if (existingCheck?.isSuccessful == true) {
+        existingCheck.body()?.firstOrNull()
+      } else {
+        null
       }
-      val upsertedProfile = upsertResponse.body()?.firstOrNull()
-        ?: return RepoResult.Error("Profile upsert returned an empty response.")
+
+      val finalProfile = if (existingProfile != null) {
+        val needsPatch = existingProfile.phone.isNullOrBlank() ||
+          existingProfile.in_game_name.isNullOrBlank() ||
+          existingProfile.free_fire_uid.isNullOrBlank()
+        if (needsPatch) {
+          val patchRes = client.restApi.updateProfile(
+            idFilter = "eq.$userId",
+            body = ProfileUpdateRequest(
+              phone = existingProfile.phone ?: formattedPhone,
+              in_game_name = existingProfile.in_game_name ?: cleanIgn,
+              free_fire_uid = existingProfile.free_fire_uid ?: cleanUid,
+            ),
+            authorization = "Bearer $accessToken",
+          )
+          if (patchRes.isSuccessful) {
+            patchRes.body()?.firstOrNull() ?: existingProfile
+          } else {
+            existingProfile
+          }
+        } else {
+          existingProfile
+        }
+      } else {
+        // Always upsert profiles with id = user.id, phone = '91' + digits10, email, in_game_name, free_fire_uid
+        // before saving session so any Supabase upsert error is displayed immediately on AuthScreen.
+        val upsertPayload = ProfileInsertRequest(
+          id = userId,
+          email = userEmail,
+          phone = formattedPhone,
+          in_game_name = cleanIgn,
+          free_fire_uid = cleanUid,
+          wallet_balance = 0.0,
+        )
+        val upsertResponse = client.restApi.upsertProfile(
+          body = upsertPayload,
+          authorization = "Bearer $accessToken",
+        )
+        if (!upsertResponse.isSuccessful) {
+          return RepoResult.Error(
+            client.parseErrorMessage(upsertResponse, "Failed to upsert player profile.")
+          )
+        }
+        upsertResponse.body()?.firstOrNull()
+          ?: return RepoResult.Error("Profile upsert returned an empty response.")
+      }
 
       val expiresAt = expiresAtField ?: ((System.currentTimeMillis() / 1000L) + (expiresIn ?: 3600L))
       sessionStore.clearPendingProfileMetadata()
@@ -295,7 +490,7 @@ class AuthRepository(
         userId = userId,
         userEmail = userEmail,
       )
-      RepoResult.Success(upsertedProfile)
+      RepoResult.Success(finalProfile)
     } catch (e: Exception) {
       RepoResult.Error(e.localizedMessage ?: "Network error during sign up.")
     }
@@ -586,13 +781,15 @@ class AuthRepository(
   }
 
   private suspend fun fetchCurrentFcmToken(): String? = runCatching {
-    suspendCancellableCoroutine<String?> { continuation ->
-      FirebaseMessaging.getInstance().token
-        .addOnCompleteListener { task ->
-          if (continuation.isActive) {
-            continuation.resume(if (task.isSuccessful) task.result else null)
+    withTimeoutOrNull(2_000L) {
+      suspendCancellableCoroutine<String?> { continuation ->
+        FirebaseMessaging.getInstance().token
+          .addOnCompleteListener { task ->
+            if (continuation.isActive) {
+              continuation.resume(if (task.isSuccessful) task.result else null)
+            }
           }
-        }
+      }
     }
   }.getOrNull()
 
@@ -784,13 +981,42 @@ class AuthRepository(
     }
   }
 
+  /**
+   * Proactively refreshes the stored session if the access token is missing or near expiry.
+   * Preserves the stored session on transient network/5xx/rate-limit errors.
+   */
+  suspend fun refreshSessionIfNeeded(bufferSeconds: Long = 60L): Boolean {
+    val session = sessionStore.getCurrentSession()
+    if (!session.hasRefreshableSession) return session.isAuthenticated
+    val nowSec = System.currentTimeMillis() / 1000L
+    val needsRefresh = session.accessToken.isNullOrBlank() ||
+      (session.expiresAtEpochSec > 0L && nowSec >= session.expiresAtEpochSec - bufferSeconds)
+    return if (needsRefresh) {
+      tryRefreshToken()
+    } else {
+      true
+    }
+  }
+
   private suspend fun tryRefreshToken(): Boolean = refreshMutex.withLock {
     val session = sessionStore.getCurrentSession()
     val refreshToken = session.refreshToken ?: return@withLock false
     return@withLock try {
       val res = client.authApi.refreshSession(AuthRefreshRequest(refreshToken))
       if (!res.isSuccessful) {
-        if (res.code() == 400 || res.code() == 401) {
+        val code = res.code()
+        val msg = client.parseErrorMessage(res, "").lowercase()
+        val permanentlyInvalid = code == 401 || (
+          code == 400 && (
+            msg.contains("invalid_grant") ||
+              msg.contains("refresh_token") ||
+              msg.contains("session_not_found") ||
+              msg.contains("revoked") ||
+              msg.contains("expired") ||
+              msg.contains("not found")
+            )
+          )
+        if (permanentlyInvalid) {
           sessionStore.clearSession()
         }
         return@withLock false

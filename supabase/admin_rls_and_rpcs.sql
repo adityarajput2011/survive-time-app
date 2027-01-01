@@ -10,7 +10,13 @@ alter table public.profiles
   add column if not exists is_banned boolean not null default false;
 
 alter table public.wallet_requests
-  add column if not exists admin_note text;
+  add column if not exists admin_note text,
+  add column if not exists escrow_deducted boolean not null default false,
+  add column if not exists idempotency_key text;
+
+create unique index if not exists wallet_requests_user_idempotency_idx
+  on public.wallet_requests (user_id, idempotency_key)
+  where idempotency_key is not null;
 
 alter table public.tournaments
   add column if not exists show_room_publicly boolean default false;
@@ -21,12 +27,17 @@ create table if not exists public.wallet_ledger (
   user_id uuid not null references public.profiles(id) on delete cascade,
   direction text not null check (direction in ('credit', 'debit')),
   bucket text not null default 'deposit' check (bucket in ('deposit', 'winnings', 'adjustment')),
-  amount numeric(12,2) not null check (amount > 0),
+  amount numeric(12,2) not null check (amount <> 0),
   balance_after numeric(12,2) not null,
   reason text,
   created_by uuid references public.profiles(id),
   created_at timestamptz not null default now()
 );
+
+alter table public.wallet_ledger
+  drop constraint if exists wallet_ledger_amount_check;
+alter table public.wallet_ledger
+  add constraint wallet_ledger_amount_check check (amount <> 0);
 
 -- 3. Helper: Normalize Indian mobile number to 10 digits
 create or replace function public.normalize_phone_10(raw_phone text)
@@ -116,7 +127,12 @@ drop policy if exists "wallet_requests_insert_self_pending" on public.wallet_req
 create policy "wallet_requests_insert_self_pending"
   on public.wallet_requests for insert
   to authenticated
-  with check (user_id = auth.uid() and status = 'pending');
+  with check (
+    user_id = auth.uid()
+    and status = 'pending'
+    and lower(type) = 'deposit'
+    and coalesce(escrow_deducted, false) = false
+  );
 
 drop policy if exists "wallet_requests_update_admin_only" on public.wallet_requests;
 create policy "wallet_requests_update_admin_only"
@@ -194,7 +210,12 @@ create policy "wallet_transactions_admin_insert"
   to authenticated
   with check (public.is_authorized_admin());
 
--- 6. Atomic RPC: Credit / Deduct Player Wallet with Ledger Entry
+-- Wallet transactions: ensure optional status & request_id columns for clear audit labels
+alter table if exists public.wallet_transactions
+  add column if not exists status text,
+  add column if not exists request_id uuid;
+
+-- 6. Atomic RPC: Credit / Deduct Player Wallet with wallet_transactions & legacy Ledger Entry
 create or replace function public.admin_adjust_player_wallet(
   p_user_id uuid,
   p_direction text,
@@ -210,9 +231,18 @@ as $$
 declare
   v_profile public.profiles;
   v_delta numeric(12,2);
+  v_cur_total numeric(12,2);
+  v_cur_deposit numeric(12,2);
+  v_cur_winning numeric(12,2);
   v_new_total numeric(12,2);
   v_new_deposit numeric(12,2);
   v_new_winning numeric(12,2);
+  v_bucket text;
+  v_tx_type text;
+  v_tx_title text;
+  v_tx_status text;
+  v_clean_reason text;
+  v_tx_subtitle text;
 begin
   if not public.is_authorized_admin() then
     raise exception 'Access denied: authorized admin 6203098554 required';
@@ -235,16 +265,35 @@ begin
     raise exception 'Player profile not found';
   end if;
 
+  v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
+  v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
+  if v_profile.deposit_balance is null then
+    v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
+  else
+    v_cur_deposit := greatest(0, v_profile.deposit_balance);
+  end if;
+
   v_delta := case when p_direction = 'credit' then p_amount else -p_amount end;
-  v_new_total := greatest(0, coalesce(v_profile.wallet_balance, 0) + v_delta);
-  v_new_deposit := coalesce(v_profile.deposit_balance, 0);
-  v_new_winning := coalesce(v_profile.winning_balance, 0);
+  v_bucket := case when p_count_as_winnings then 'winnings' else 'deposit' end;
+
+  if p_direction = 'debit' then
+    if p_count_as_winnings and p_amount > v_cur_winning then
+      raise exception 'Insufficient winnings balance (available: ₹%, requested debit: ₹%).', round(v_cur_winning, 2), round(p_amount, 2);
+    end if;
+    if not p_count_as_winnings and p_amount > v_cur_deposit then
+      raise exception 'Insufficient deposit balance (available: ₹%, requested debit: ₹%).', round(v_cur_deposit, 2), round(p_amount, 2);
+    end if;
+  end if;
 
   if p_count_as_winnings then
-    v_new_winning := greatest(0, v_new_winning + v_delta);
+    v_new_deposit := v_cur_deposit;
+    v_new_winning := greatest(0, v_cur_winning + v_delta);
   else
-    v_new_deposit := greatest(0, v_new_deposit + v_delta);
+    v_new_deposit := greatest(0, v_cur_deposit + v_delta);
+    v_new_winning := v_cur_winning;
   end if;
+
+  v_new_total := greatest(0, v_new_deposit + v_new_winning);
 
   update public.profiles
   set wallet_balance = v_new_total,
@@ -253,17 +302,58 @@ begin
   where id = p_user_id
   returning * into v_profile;
 
-  insert into public.wallet_ledger (
-    user_id, direction, bucket, amount, balance_after, reason, created_by
-  ) values (
-    p_user_id,
-    p_direction,
-    case when p_count_as_winnings then 'winnings' else 'deposit' end,
-    p_amount,
-    v_new_total,
-    coalesce(nullif(trim(p_reason), ''), case when p_count_as_winnings then 'WINNINGS' else 'ADMIN_ADJUST' end),
-    auth.uid()
-  );
+  v_clean_reason := nullif(trim(p_reason), '');
+  v_tx_type := case
+    when p_direction = 'credit' and p_count_as_winnings then 'winning'
+    when p_direction = 'credit' then 'deposit'
+    else 'debit'
+  end;
+  v_tx_title := case
+    when p_direction = 'credit' and p_count_as_winnings then 'Admin Winnings Credit'
+    when p_direction = 'credit' then 'Admin Deposit Credit'
+    else 'Admin Debit'
+  end;
+  v_tx_status := case when p_direction = 'credit' then 'APPROVED' else 'COMPLETED' end;
+  v_tx_subtitle := case
+    when p_direction = 'credit' and p_count_as_winnings then 'Winnings Credit'
+    when p_direction = 'credit' then 'Deposit Credit'
+    when p_count_as_winnings then 'Winnings Debit'
+    else 'Deposit Debit'
+  end || ' • ' || v_tx_status || case when v_clean_reason is not null then ' • ' || v_clean_reason else '' end;
+
+  if to_regclass('public.wallet_transactions') is not null then
+    insert into public.wallet_transactions (
+      user_id, direction, type, bucket, amount, balance_after,
+      title, subtitle, reason, description, status, created_by
+    ) values (
+      p_user_id,
+      p_direction,
+      v_tx_type,
+      v_bucket,
+      p_amount,
+      v_new_total,
+      v_tx_title,
+      v_tx_subtitle,
+      coalesce(v_clean_reason, v_tx_title),
+      v_tx_subtitle,
+      v_tx_status,
+      auth.uid()
+    );
+  end if;
+
+  if to_regclass('public.wallet_ledger') is not null then
+    insert into public.wallet_ledger (
+      user_id, direction, bucket, amount, balance_after, reason, created_by
+    ) values (
+      p_user_id,
+      p_direction,
+      v_bucket,
+      p_amount,
+      v_new_total,
+      coalesce(v_clean_reason, v_tx_title),
+      auth.uid()
+    );
+  end if;
 
   return v_profile;
 end;
@@ -272,7 +362,182 @@ $$;
 revoke all on function public.admin_adjust_player_wallet(uuid, text, numeric, boolean, text) from anon;
 grant execute on function public.admin_adjust_player_wallet(uuid, text, numeric, boolean, text) to authenticated;
 
--- 7. Atomic RPC: Approve / Reject Deposit or Withdrawal Request + Wallet Update
+-- 6b. Atomic RPC: Request Withdrawal with Immediate Escrow Hold on Winnings Balance
+create or replace function public.request_withdrawal_escrow(
+  p_amount numeric,
+  p_destination text,
+  p_min_amount numeric default 50,
+  p_max_amount numeric default 300,
+  p_idempotency_key text default null
+)
+returns public.wallet_requests
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_dest text := nullif(trim(coalesce(p_destination, '')), '');
+  v_key text := nullif(trim(coalesce(p_idempotency_key, '')), '');
+  v_min numeric(12,2) := coalesce(p_min_amount, 50);
+  v_max numeric(12,2) := coalesce(p_max_amount, 300);
+  v_amount numeric(12,2);
+  v_existing public.wallet_requests;
+  v_profile public.profiles;
+  v_cur_total numeric(12,2);
+  v_cur_deposit numeric(12,2);
+  v_cur_winning numeric(12,2);
+  v_new_winning numeric(12,2);
+  v_new_total numeric(12,2);
+  v_req public.wallet_requests;
+  v_is_redeem boolean;
+  v_dest_value text;
+  v_method_label text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if p_amount is null or p_amount <= 0 then
+    raise exception 'Withdrawal amount must be greater than zero';
+  end if;
+
+  v_amount := round(p_amount, 2);
+
+  if v_amount < v_min or v_amount > v_max then
+    raise exception 'Withdrawal amount must be between ₹% and ₹%', v_min, v_max;
+  end if;
+
+  if v_dest is null then
+    raise exception 'Withdrawal destination is required';
+  end if;
+
+  v_is_redeem := upper(v_dest) like 'REDEEM:%';
+  if v_is_redeem then
+    v_dest_value := trim(substr(v_dest, 8));
+    if v_dest_value = '' or position('@' in v_dest_value) = 0 or position(' ' in v_dest_value) > 0 then
+      raise exception 'Enter a valid delivery email for your redeem code.';
+    end if;
+    v_method_label := 'Redeem Code';
+  else
+    if length(v_dest) < 5 or position('@' in v_dest) = 0 or position(' ' in v_dest) > 0 then
+      raise exception 'Enter a valid UPI ID (e.g. player@upi).';
+    end if;
+    v_method_label := 'UPI';
+  end if;
+
+  -- Idempotency guard: return the already-created request on duplicate retries
+  if v_key is not null then
+    select * into v_existing
+    from public.wallet_requests
+    where user_id = v_uid
+      and idempotency_key = v_key
+    limit 1;
+
+    if found then
+      return v_existing;
+    end if;
+  end if;
+
+  -- Lock profile row to prevent concurrent double-withdrawals
+  select * into v_profile
+  from public.profiles
+  where id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'Player profile not found';
+  end if;
+
+  if coalesce(v_profile.is_banned, false) then
+    raise exception 'Account is restricted from withdrawals';
+  end if;
+
+  -- Prevent accidental double-tap identical submissions within 10 seconds
+  if exists (
+    select 1
+    from public.wallet_requests wr
+    where wr.user_id = v_uid
+      and lower(wr.type) = 'withdrawal'
+      and lower(wr.status) = 'pending'
+      and abs(wr.amount - v_amount) < 0.01
+      and lower(coalesce(wr.upi_id, '')) = lower(v_dest)
+      and wr.created_at >= now() - interval '10 seconds'
+  ) then
+    raise exception 'Duplicate withdrawal request detected. Please wait a moment.';
+  end if;
+
+  v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
+  v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
+  if v_profile.deposit_balance is null then
+    v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
+  else
+    v_cur_deposit := greatest(0, v_profile.deposit_balance);
+  end if;
+
+  if v_amount > v_cur_winning then
+    raise exception 'Insufficient winnings balance (available: ₹%, requested: ₹%).', round(v_cur_winning, 2), v_amount;
+  end if;
+
+  v_new_winning := greatest(0, v_cur_winning - v_amount);
+  v_new_total := greatest(0, v_cur_deposit + v_new_winning);
+
+  update public.profiles
+  set wallet_balance = v_new_total,
+      deposit_balance = v_cur_deposit,
+      winning_balance = v_new_winning
+  where id = v_uid;
+
+  insert into public.wallet_requests (
+    user_id, type, amount, utr_reference, upi_id, status, escrow_deducted, idempotency_key
+  ) values (
+    v_uid, 'withdrawal', v_amount, null, v_dest, 'pending', true, v_key
+  )
+  returning * into v_req;
+
+  if to_regclass('public.wallet_ledger') is not null then
+    insert into public.wallet_ledger (
+      user_id, direction, bucket, amount, balance_after, reason, created_by
+    ) values (
+      v_uid,
+      'debit',
+      'winnings',
+      -v_amount,
+      v_new_total,
+      'Withdrawal Request Held (' || v_method_label || ') [req:' || v_req.id::text || ']',
+      v_uid
+    );
+  end if;
+
+  if to_regclass('public.wallet_transactions') is not null then
+    insert into public.wallet_transactions (
+      user_id, direction, type, bucket, amount, balance_after,
+      title, subtitle, reason, description, status, request_id, created_by
+    ) values (
+      v_uid,
+      'debit',
+      'withdrawal',
+      'winnings',
+      v_amount,
+      v_new_total,
+      'Withdrawal Request Held',
+      v_method_label || ' • Held from Winnings • PENDING',
+      'Withdrawal escrow hold (' || v_method_label || ')',
+      'Held from Winnings for ' || v_method_label || ' payout',
+      'HELD',
+      v_req.id,
+      v_uid
+    );
+  end if;
+
+  return v_req;
+end;
+$$;
+
+revoke all on function public.request_withdrawal_escrow(numeric, text, numeric, numeric, text) from public, anon;
+grant execute on function public.request_withdrawal_escrow(numeric, text, numeric, numeric, text) to authenticated;
+
+-- 7. Atomic RPC: Approve / Reject Deposit or Withdrawal Request + Escrow Refund Handling
 create or replace function public.admin_moderate_wallet_request(
   p_request_id uuid,
   p_status text,
@@ -286,9 +551,15 @@ as $$
 declare
   v_req public.wallet_requests;
   v_profile public.profiles;
+  v_cur_total numeric(12,2);
+  v_cur_deposit numeric(12,2);
+  v_cur_winning numeric(12,2);
   v_new_total numeric(12,2);
   v_new_deposit numeric(12,2);
   v_new_winning numeric(12,2);
+  v_clean_note text := nullif(trim(coalesce(p_admin_note, '')), '');
+  v_is_escrowed boolean;
+  v_already_refunded boolean := false;
 begin
   if not public.is_authorized_admin() then
     raise exception 'Access denied: authorized admin 6203098554 required';
@@ -311,52 +582,190 @@ begin
     raise exception 'Wallet request is already finalized';
   end if;
 
+  v_is_escrowed := coalesce(v_req.escrow_deducted, false);
+
   update public.wallet_requests
   set status = p_status,
-      admin_note = nullif(trim(p_admin_note), '')
+      admin_note = v_clean_note
   where id = p_request_id
   returning * into v_req;
 
-  if p_status = 'approved' then
-    select * into v_profile
-    from public.profiles
-    where id = v_req.user_id
-    for update;
+  select * into v_profile
+  from public.profiles
+  where id = v_req.user_id
+  for update;
 
-    if found then
-      v_new_deposit := coalesce(v_profile.deposit_balance, 0);
-      v_new_winning := coalesce(v_profile.winning_balance, 0);
+  if found then
+    v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
+    v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
+    if v_profile.deposit_balance is null then
+      v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
+    else
+      v_cur_deposit := greatest(0, v_profile.deposit_balance);
+    end if;
 
-      if lower(v_req.type) = 'deposit' then
-        v_new_total := coalesce(v_profile.wallet_balance, 0) + v_req.amount;
-        v_new_deposit := v_new_deposit + v_req.amount;
-        update public.profiles
-        set wallet_balance = v_new_total,
-            deposit_balance = v_new_deposit
-        where id = v_req.user_id;
+    if p_status = 'approved' and lower(v_req.type) = 'deposit' then
+      v_new_deposit := v_cur_deposit + v_req.amount;
+      v_new_winning := v_cur_winning;
+      v_new_total := v_new_deposit + v_new_winning;
 
+      update public.profiles
+      set wallet_balance = v_new_total,
+          deposit_balance = v_new_deposit,
+          winning_balance = v_new_winning
+      where id = v_req.user_id;
+
+      if to_regclass('public.wallet_transactions') is not null then
+        insert into public.wallet_transactions (
+          user_id, direction, type, bucket, amount, balance_after,
+          title, subtitle, reason, description, status, request_id, created_by
+        ) values (
+          v_req.user_id, 'credit', 'deposit', 'deposit', v_req.amount, v_new_total,
+          'UPI Deposit Approved',
+          'Deposit Credit • APPROVED' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
+          coalesce(v_clean_note, 'UPI Deposit Approved'),
+          coalesce(v_clean_note, 'UPI Deposit Approved'),
+          'APPROVED',
+          v_req.id,
+          auth.uid()
+        );
+      end if;
+
+      if to_regclass('public.wallet_ledger') is not null then
         insert into public.wallet_ledger (
           user_id, direction, bucket, amount, balance_after, reason, created_by
         ) values (
           v_req.user_id, 'credit', 'deposit', v_req.amount, v_new_total,
-          coalesce(nullif(trim(p_admin_note), ''), 'UPI Deposit Approved'),
+          coalesce(v_clean_note, 'UPI Deposit Approved'),
           auth.uid()
         );
-      elsif lower(v_req.type) = 'withdrawal' then
-        v_new_total := greatest(0, coalesce(v_profile.wallet_balance, 0) - v_req.amount);
-        v_new_winning := greatest(0, v_new_winning - v_req.amount);
+      end if;
+
+    elsif p_status = 'approved' and lower(v_req.type) = 'withdrawal' then
+      if v_is_escrowed then
+        -- Funds were already locked/deducted at request time: DO NOT deduct a second time.
+        if to_regclass('public.wallet_transactions') is not null then
+          update public.wallet_transactions
+          set status = 'PAID',
+              subtitle = coalesce(v_clean_note, 'Paid • Winnings Escrow Settled')
+          where request_id = v_req.id
+            and lower(direction) = 'debit';
+        end if;
+      else
+        -- Legacy pre-escrow pending request: deduct once safely now.
+        if v_req.amount > v_cur_winning then
+          raise exception 'Insufficient winnings balance to approve legacy withdrawal (available: ₹%, requested: ₹%).', round(v_cur_winning, 2), round(v_req.amount, 2);
+        end if;
+        v_new_deposit := v_cur_deposit;
+        v_new_winning := greatest(0, v_cur_winning - v_req.amount);
+        v_new_total := greatest(0, v_new_deposit + v_new_winning);
+
         update public.profiles
         set wallet_balance = v_new_total,
+            deposit_balance = v_new_deposit,
             winning_balance = v_new_winning
         where id = v_req.user_id;
 
-        insert into public.wallet_ledger (
-          user_id, direction, bucket, amount, balance_after, reason, created_by
-        ) values (
-          v_req.user_id, 'debit', 'winnings', v_req.amount, v_new_total,
-          coalesce(nullif(trim(p_admin_note), ''), 'Withdrawal Approved'),
-          auth.uid()
-        );
+        if to_regclass('public.wallet_transactions') is not null then
+          insert into public.wallet_transactions (
+            user_id, direction, type, bucket, amount, balance_after,
+            title, subtitle, reason, description, status, request_id, created_by
+          ) values (
+            v_req.user_id, 'debit', 'withdrawal', 'winnings', v_req.amount, v_new_total,
+            'Withdrawal Approved',
+            'Winnings Debit • PAID' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
+            coalesce(v_clean_note, 'Withdrawal Approved'),
+            coalesce(v_clean_note, 'Withdrawal Approved'),
+            'PAID',
+            v_req.id,
+            auth.uid()
+          );
+        end if;
+
+        if to_regclass('public.wallet_ledger') is not null then
+          insert into public.wallet_ledger (
+            user_id, direction, bucket, amount, balance_after, reason, created_by
+          ) values (
+            v_req.user_id, 'debit', 'winnings', -v_req.amount, v_new_total,
+            coalesce(v_clean_note, 'Withdrawal Approved') || ' [req:' || v_req.id::text || ']',
+            auth.uid()
+          );
+        end if;
+      end if;
+
+    elsif p_status = 'rejected' and lower(v_req.type) = 'withdrawal' then
+      if v_is_escrowed then
+        if to_regclass('public.wallet_transactions') is not null then
+          select exists (
+            select 1
+            from public.wallet_transactions wt
+            where wt.request_id = v_req.id
+              and lower(coalesce(wt.type, '')) = 'refund'
+          ) into v_already_refunded;
+        end if;
+
+        if not v_already_refunded and to_regclass('public.wallet_ledger') is not null then
+          select exists (
+            select 1
+            from public.wallet_ledger wl
+            where wl.user_id = v_req.user_id
+              and wl.direction = 'credit'
+              and wl.reason like '%[req:' || v_req.id::text || ']%'
+          ) into v_already_refunded;
+        end if;
+
+        if not v_already_refunded then
+          -- Atomically refund the exact held amount back to Winnings balance ONCE.
+          v_new_deposit := v_cur_deposit;
+          v_new_winning := v_cur_winning + v_req.amount;
+          v_new_total := v_new_deposit + v_new_winning;
+
+          update public.profiles
+          set wallet_balance = v_new_total,
+              deposit_balance = v_new_deposit,
+              winning_balance = v_new_winning
+          where id = v_req.user_id;
+
+          if to_regclass('public.wallet_transactions') is not null then
+            update public.wallet_transactions
+            set status = 'REFUNDED'
+            where request_id = v_req.id
+              and lower(direction) = 'debit';
+
+            insert into public.wallet_transactions (
+              user_id, direction, type, bucket, amount, balance_after,
+              title, subtitle, reason, description, status, request_id, created_by
+            ) values (
+              v_req.user_id,
+              'credit',
+              'refund',
+              'winnings',
+              v_req.amount,
+              v_new_total,
+              'Withdrawal Rejected Refund',
+              'Winnings Refund • REFUNDED' || case when v_clean_note is not null then ' • ' || v_clean_note else '' end,
+              coalesce(v_clean_note, 'Refund for rejected withdrawal request'),
+              'Escrow amount refunded to Winnings balance',
+              'REFUNDED',
+              v_req.id,
+              auth.uid()
+            );
+          end if;
+
+          if to_regclass('public.wallet_ledger') is not null then
+            insert into public.wallet_ledger (
+              user_id, direction, bucket, amount, balance_after, reason, created_by
+            ) values (
+              v_req.user_id,
+              'credit',
+              'winnings',
+              v_req.amount,
+              v_new_total,
+              'Withdrawal Rejected Refund' || case when v_clean_note is not null then ': ' || v_clean_note else '' end || ' [req:' || v_req.id::text || ']',
+              auth.uid()
+            );
+          end if;
+        end if;
       end if;
     end if;
   end if;

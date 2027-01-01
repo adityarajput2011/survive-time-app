@@ -19,14 +19,17 @@ import com.example.data.model.TournamentEntry
 import com.example.data.model.TournamentInsertRequest
 import com.example.data.model.TournamentParticipantUpdateRequest
 import com.example.data.model.TournamentUpdateRequest
+import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.model.WalletRequestStatusOnlyUpdate
 import com.example.data.model.WalletRequestStatusUpdate
 import com.example.data.model.WalletTransactionInsertRequest
 import com.example.data.remote.SupabaseClient
+import com.example.ui.components.parseIsoToEpochMillis
 import com.example.ui.components.sortTournamentsChronologically
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -78,19 +81,13 @@ data class AdminDashboardSnapshot(
   val players: List<Profile>,
   val bannedPhones: List<BannedPhone>,
   val bannedTableAvailable: Boolean,
+  val walletTransactionsByUserId: Map<String, List<WalletLedgerEntry>> = emptyMap(),
+  val entriesByUserId: Map<String, List<TournamentEntry>> = emptyMap(),
 )
 
 const val ADMIN_PHONE = "6203098554"
 
-fun normalizePhone10(raw: String?): String {
-  val digits = raw.orEmpty().filter { it.isDigit() }
-  return when {
-    digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
-    digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
-    digits.length > 10 -> digits.takeLast(10)
-    else -> digits
-  }
-}
+fun normalizePhone10(raw: String?): String = normalizeIndianPhone10(raw)
 
 /**
  * Strict Admin Guard: ONLY normalized Indian phone 6203098554 (+916203098554).
@@ -207,6 +204,12 @@ class AdminStatsRepository(
         val tournamentsDeferred = async { client.restApi.getTournaments(offset = 0, limit = 100) }
         val walletDeferred = async { client.restApi.getAllWalletRequests(limit = 150) }
         val profilesDeferred = async { client.restApi.getAllProfiles(limit = 100) }
+        val walletTxDeferred = async {
+          runCatching { client.restApi.getAllWalletTransactions(limit = 500) }.getOrNull()
+        }
+        val allEntriesDeferred = async {
+          runCatching { client.restApi.getAllTournamentParticipants(limit = 500) }.getOrNull()
+        }
         val bannedDeferred = async {
           runCatching { client.restApi.getBannedPhones() }.getOrNull()
         }
@@ -215,6 +218,8 @@ class AdminStatsRepository(
         val tournamentsRes = tournamentsDeferred.await()
         val walletRes = walletDeferred.await()
         val profilesRes = profilesDeferred.await()
+        val walletTxRes = walletTxDeferred.await()
+        val allEntriesRes = allEntriesDeferred.await()
         val bannedRes = bannedDeferred.await()
 
         if (!tournamentsRes.isSuccessful) {
@@ -257,6 +262,16 @@ class AdminStatsRepository(
         val exactCount = if (countRes.isSuccessful) client.parseContentRangeTotal(countRes) else null
         val walletRequests = if (walletRes.isSuccessful) walletRes.body().orEmpty() else emptyList()
         val players = if (profilesRes.isSuccessful) profilesRes.body().orEmpty() else emptyList()
+        val walletTxByUser = if (walletTxRes != null && walletTxRes.isSuccessful) {
+          walletTxRes.body().orEmpty().groupBy { it.user_id }
+        } else {
+          emptyMap()
+        }
+        val entriesByUser = if (allEntriesRes != null && allEntriesRes.isSuccessful) {
+          allEntriesRes.body().orEmpty().groupBy { it.resolvedUserId() }
+        } else {
+          emptyMap()
+        }
         val bannedAvailable = bannedRes != null && bannedRes.isSuccessful
         val bannedList = if (bannedAvailable) bannedRes?.body().orEmpty() else emptyList()
 
@@ -269,6 +284,8 @@ class AdminStatsRepository(
             players = players,
             bannedPhones = bannedList,
             bannedTableAvailable = bannedAvailable,
+            walletTransactionsByUserId = walletTxByUser,
+            entriesByUserId = entriesByUser,
           )
         )
       }
@@ -939,6 +956,19 @@ class AdminStatsRepository(
       }
 
       // Safe fallback ONLY when the atomic RPC is missing or lacks admin_note:
+      // For escrowed withdrawals, refuse non-atomic fallback so approval/refund never double-deducts or skips refund.
+      val preCheckRow = runCatching {
+        client.restApi.getWalletRequestById(idFilter = "eq.$id", select = "*")
+      }.getOrNull()?.body()?.firstOrNull()
+      if (preCheckRow != null &&
+        preCheckRow.type.equals("withdrawal", ignoreCase = true) &&
+        preCheckRow.escrow_deducted == true
+      ) {
+        return@executeAuthenticated RepoResult.Error(
+          "Atomic withdrawal moderation RPC is required for escrowed withdrawals. Run supabase/request_withdrawal_escrow.sql in Supabase SQL Editor.\n\n$rpcRawBlock"
+        )
+      }
+
       // Always request select=* + Prefer: return=representation (never .single() crash on 0 rows).
       val initialPatch = if (cleanNote == null || rpcMissingAdminNote) {
         client.restApi.updateWalletRequestStatusOnly(
@@ -995,31 +1025,34 @@ class AdminStatsRepository(
         return@executeAuthenticated RepoResult.Error("$rpcRawBlock\n\nFallback PATCH diagnostic:\n$diagnostic")
       }
 
-      // Ensure approved requests never silently skip wallet crediting when RPC was missing
+      // Ensure approved legacy requests never silently skip wallet crediting when RPC was missing
       if (normalizedStatus == "approved") {
         val isDeposit = updated.type.equals("deposit", ignoreCase = true)
-        val adjustRes = client.restApi.adminAdjustPlayerWallet(
-          AdminAdjustWalletRpcRequest(
-            p_user_id = updated.user_id,
-            p_direction = if (isDeposit) "credit" else "debit",
-            p_amount = updated.amount,
-            p_count_as_winnings = !isDeposit,
-            p_reason = cleanNote ?: if (isDeposit) "UPI Deposit Approved" else "Withdrawal Approved",
+        val alreadyEscrowed = !isDeposit && updated.escrow_deducted == true
+        if (!alreadyEscrowed) {
+          val adjustRes = client.restApi.adminAdjustPlayerWallet(
+            AdminAdjustWalletRpcRequest(
+              p_user_id = updated.user_id,
+              p_direction = if (isDeposit) "credit" else "debit",
+              p_amount = updated.amount,
+              p_count_as_winnings = !isDeposit,
+              p_reason = cleanNote ?: if (isDeposit) "UPI Deposit Approved" else "Withdrawal Approved",
+            )
           )
-        )
-        if (!adjustRes.isSuccessful) {
-          val adjustErr = client.parseRawRpcError(adjustRes, "admin_adjust_player_wallet failed")
-          // Roll back status so a deposit/withdrawal is never left approved without updating wallet balance
-          runCatching {
-            client.restApi.updateWalletRequestStatusOnly(
-              idFilter = "eq.$id",
-              body = WalletRequestStatusOnlyUpdate(status = "pending"),
+          if (!adjustRes.isSuccessful) {
+            val adjustErr = client.parseRawRpcError(adjustRes, "admin_adjust_player_wallet failed")
+            // Roll back status so a deposit/withdrawal is never left approved without updating wallet balance
+            runCatching {
+              client.restApi.updateWalletRequestStatusOnly(
+                idFilter = "eq.$id",
+                body = WalletRequestStatusOnlyUpdate(status = "pending"),
+              )
+            }
+            return@executeAuthenticated RepoResult.Error(
+              message = "$rpcRawBlock\n\nadmin_adjust_player_wallet failed (reverted to pending):\n${adjustErr.formatted}",
+              isUnauthorized = adjustRes.code() == 401,
             )
           }
-          return@executeAuthenticated RepoResult.Error(
-            message = "$rpcRawBlock\n\nadmin_adjust_player_wallet failed (reverted to pending):\n${adjustErr.formatted}",
-            isUnauthorized = adjustRes.code() == 401,
-          )
         }
       }
       RepoResult.Success(updated)
@@ -1033,17 +1066,60 @@ class AdminStatsRepository(
     countAsWinnings: Boolean,
     reason: String?,
   ): RepoResult<Profile> {
-    if (amount <= 0.0) return RepoResult.Error("Amount must be greater than ₹0.")
-    return authRepository.executeAuthenticated {
-      val response = client.restApi.adminAdjustPlayerWallet(
-        AdminAdjustWalletRpcRequest(
-          p_user_id = userId,
-          p_direction = if (isCredit) "credit" else "debit",
-          p_amount = amount,
-          p_count_as_winnings = countAsWinnings,
-          p_reason = reason?.trim()?.ifBlank { null },
-        )
+    val cleanUserId = userId.trim()
+    if (!TournamentRepository.isValidUuid(cleanUserId)) {
+      return RepoResult.Error("Invalid player ID.")
+    }
+    if (!amount.isFinite() || amount <= 0.0) {
+      return RepoResult.Error("Amount must be greater than ₹0.")
+    }
+    val cleanReason = reason?.trim()?.ifBlank { null }
+    val direction = if (isCredit) "credit" else "debit"
+    val bucket = if (countAsWinnings) "winnings" else "deposit"
+    val txType = when {
+      isCredit && countAsWinnings -> "winning"
+      isCredit -> "deposit"
+      else -> "debit"
+    }
+    val txTitle = when {
+      isCredit && countAsWinnings -> "Admin Winnings Credit"
+      isCredit -> "Admin Deposit Credit"
+      else -> "Admin Debit"
+    }
+    val statusLabel = if (isCredit) "APPROVED" else "COMPLETED"
+    val txSubtitle = buildString {
+      append(
+        when {
+          isCredit && countAsWinnings -> "Winnings Credit"
+          isCredit -> "Deposit Credit"
+          countAsWinnings -> "Winnings Debit"
+          else -> "Deposit Debit"
+        }
       )
+      append(" • ")
+      append(statusLabel)
+      if (cleanReason != null) {
+        append(" • ")
+        append(cleanReason)
+      }
+    }
+
+    return authRepository.executeAuthenticated {
+      val response = try {
+        client.restApi.adminAdjustPlayerWallet(
+          AdminAdjustWalletRpcRequest(
+            p_user_id = cleanUserId,
+            p_direction = direction,
+            p_amount = amount,
+            p_count_as_winnings = countAsWinnings,
+            p_reason = cleanReason,
+          )
+        )
+      } catch (e: Exception) {
+        return@executeAuthenticated RepoResult.Error(
+          message = e.message ?: "Network error while updating player wallet.",
+        )
+      }
       if (!response.isSuccessful) {
         val fallback = if (response.code() == 404) {
           "Wallet RPC missing. Run supabase/admin_rls_and_rpcs.sql in Supabase SQL Editor."
@@ -1057,6 +1133,55 @@ class AdminStatsRepository(
       }
       val updated = response.body()
         ?: return@executeAuthenticated RepoResult.Error("Wallet updated but empty profile returned.")
+
+      // Ensure a wallet_transactions audit row exists (avoids duplicates when the updated SQL RPC already inserted one).
+      val nowMs = System.currentTimeMillis()
+      val recentTxRes = runCatching {
+        client.restApi.getWalletTransactions(userIdFilter = "eq.$cleanUserId", limit = 5)
+      }.getOrNull()
+      val hasRecentMatchingTx = recentTxRes?.isSuccessful == true &&
+        recentTxRes.body().orEmpty().any { tx ->
+          val txMs = parseIsoToEpochMillis(tx.created_at) ?: 0L
+          val isRecent = txMs > 0L && abs(nowMs - txMs) <= 60_000L
+          val sameAmount = abs(abs(tx.amount) - amount) < 0.01
+          val sameDirection = tx.resolvedDirection().equals(direction, ignoreCase = true)
+          val sameBucket = tx.bucket.isNullOrBlank() || tx.bucket.equals(bucket, ignoreCase = true)
+          val sameBalAfter = tx.balance_after == null || abs(tx.balance_after - updated.wallet_balance) < 0.01
+          isRecent && sameAmount && sameDirection && sameBucket && sameBalAfter
+        }
+
+      if (!hasRecentMatchingTx) {
+        val adminUuid = (authRepository.refreshCurrentProfile() as? RepoResult.Success)
+          ?.data?.id?.trim()?.takeIf { TournamentRepository.isValidUuid(it) }
+        val txRes = try {
+          client.restApi.createWalletTransaction(
+            WalletTransactionInsertRequest(
+              user_id = cleanUserId,
+              direction = direction,
+              type = txType,
+              bucket = bucket,
+              amount = amount,
+              balance_after = updated.wallet_balance,
+              title = txTitle,
+              subtitle = txSubtitle,
+              reason = cleanReason ?: txTitle,
+              description = txSubtitle,
+              created_by = adminUuid,
+            )
+          )
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Balance updated to ₹${updated.wallet_balance}, but failed to log transaction history: ${e.message ?: "network error"}",
+          )
+        }
+        if (!txRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = "Balance updated to ₹${updated.wallet_balance}, but failed to log transaction history: ${client.parseErrorMessage(txRes, "wallet_transactions insert failed")}",
+            isUnauthorized = txRes.code() == 401,
+          )
+        }
+      }
+
       RepoResult.Success(updated)
     }
   }

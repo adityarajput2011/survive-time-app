@@ -1,9 +1,11 @@
 package com.example.data.repository
 
+import com.example.data.model.RequestWithdrawalEscrowRpcRequest
 import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.model.WalletRequestInsert
 import com.example.data.remote.SupabaseClient
+import java.util.UUID
 
 enum class WithdrawMethod(val label: String) {
   UPI("UPI"),
@@ -194,8 +196,8 @@ class WalletRepository(
   }
 
   /**
-   * Submits a withdrawal request with status='pending' for either UPI or Redeem Code email delivery.
-   * Never mutates profiles.wallet_balance or approves wallet_requests from client code.
+   * Atomically validates, deducts/holds the requested amount from the player's Winnings balance,
+   * logs an escrow debit entry, and creates a pending withdrawal request in a single DB transaction.
    */
   suspend fun submitWithdrawalRequest(
     userId: String,
@@ -204,8 +206,9 @@ class WalletRepository(
     method: WithdrawMethod = WithdrawMethod.UPI,
     minAmountInr: Int = WalletRules.WITHDRAW_MIN_INR,
     maxAmountInr: Int = WalletRules.WITHDRAW_MAX_INR,
+    idempotencyKey: String? = null,
   ): RepoResult<WalletRequest> {
-    if (!WalletRules.isValidWithdrawAmount(amount, minAmountInr, maxAmountInr)) {
+    if (!amount.isFinite() || !WalletRules.isValidWithdrawAmount(amount, minAmountInr, maxAmountInr)) {
       return RepoResult.Error(
         "Withdrawal amount must be between ₹$minAmountInr and ₹$maxAmountInr."
       )
@@ -218,25 +221,40 @@ class WalletRepository(
       return RepoResult.Error("Enter a valid delivery email for your redeem code.")
     }
     val encodedDest = WalletRules.encodeWithdrawDestination(method, cleanDest)
+    val safeKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
 
     return authRepository.executeAuthenticated {
-      val response = client.restApi.createWalletRequest(
-        WalletRequestInsert(
-          user_id = userId,
-          type = "withdrawal",
-          amount = amount,
-          utr_reference = null,
-          upi_id = encodedDest,
-          status = "pending",
+      val response = try {
+        client.restApi.requestWithdrawalEscrow(
+          RequestWithdrawalEscrowRpcRequest(
+            p_amount = amount,
+            p_destination = encodedDest,
+            p_min_amount = minAmountInr.toDouble(),
+            p_max_amount = maxAmountInr.toDouble(),
+            p_idempotency_key = safeKey,
+          )
         )
-      )
-      if (!response.isSuccessful) {
+      } catch (e: Exception) {
         return@executeAuthenticated RepoResult.Error(
-          message = client.parseErrorMessage(response, "Could not submit withdrawal request."),
+          message = e.message ?: "Network error while submitting withdrawal request.",
+        )
+      }
+      if (!response.isSuccessful) {
+        val parsed = client.parseRawRpcError(response, "Could not submit withdrawal request.")
+        val rpcMissing = response.code() == 404 ||
+          parsed.code.equals("PGRST202", ignoreCase = true) ||
+          parsed.message.contains("could not find the function", ignoreCase = true)
+        val errMsg = if (rpcMissing) {
+          "Withdrawal escrow RPC (request_withdrawal_escrow) is missing on Supabase. Run supabase/request_withdrawal_escrow.sql in Supabase SQL Editor."
+        } else {
+          parsed.message.ifBlank { "Could not submit withdrawal request." }
+        }
+        return@executeAuthenticated RepoResult.Error(
+          message = errMsg,
           isUnauthorized = response.code() == 401,
         )
       }
-      val created = response.body()?.firstOrNull()
+      val created = response.body()
         ?: return@executeAuthenticated RepoResult.Error("Withdrawal request returned empty response.")
       RepoResult.Success(created)
     }

@@ -11,7 +11,9 @@ import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.data.model.TournamentInsertRequest
 import com.example.data.model.TournamentUpdateRequest
+import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
+import com.example.data.model.isActiveLobby
 import com.example.data.repository.AdminStatsRepository
 import com.example.data.repository.AdminVerifyMode
 import com.example.data.repository.DummyLobbyPlayer
@@ -74,6 +76,8 @@ data class AdminStatsUiState(
   val slotCountsByTournamentId: Map<String, Long> = emptyMap(),
   val walletRequests: List<WalletRequest> = emptyList(),
   val players: List<Profile> = emptyList(),
+  val walletTransactionsByUserId: Map<String, List<WalletLedgerEntry>> = emptyMap(),
+  val entriesByUserId: Map<String, List<TournamentEntry>> = emptyMap(),
   val bannedPhones: List<BannedPhone> = emptyList(),
   val bannedTableAvailable: Boolean = true,
 
@@ -83,6 +87,7 @@ data class AdminStatsUiState(
   val isLoadingEntries: Boolean = false,
   val managingWalletPlayer: Profile? = null,
   val isMutatingWallet: Boolean = false,
+  val walletModalError: String? = null,
 
   // Admin-managed settings (rules, notice ticker, sub-admins, custom mode banners)
   val tournamentRulesText: String = DEFAULT_TOURNAMENT_RULES,
@@ -114,15 +119,16 @@ data class AdminStatsUiState(
   fun isMarkCompletedFor(tournamentId: String): Boolean = markCompletedMap[tournamentId] ?: false
 
   fun dummyPlayersFor(tournamentId: String): List<DummyLobbyPlayer> = dummyPlayers[tournamentId].orEmpty()
-  val totalMatchesCount: Int get() = tournaments.size
+  val activeLobbiesCount: Int
+    get() = tournaments.count { it.isActiveLobby() }
+  val totalMatchesCount: Int get() = activeLobbiesCount
   val upcomingMatchesCount: Int
-    get() = tournaments.count { it.status.equals("upcoming", ignoreCase = true) }
+    get() = tournaments.count { it.isActiveLobby() && !it.status.trim().equals("live", ignoreCase = true) }
   val liveMatchesCount: Int
-    get() = tournaments.count { it.status.equals("live", ignoreCase = true) }
+    get() = tournaments.count { it.status.trim().equals("live", ignoreCase = true) }
   val completedMatchesCount: Int
     get() = tournaments.count {
-      it.status.equals("completed", ignoreCase = true) ||
-        it.status.equals("ended", ignoreCase = true)
+      it.status.trim().lowercase() in setOf("completed", "ended", "finished")
     }
   val pendingDepositCount: Int
     get() = walletRequests.count {
@@ -308,6 +314,9 @@ class AdminStatsViewModel(
 
   fun selectTab(tab: AdminConsoleTab) {
     _uiState.update { it.copy(selectedTab = tab, actionMessage = null, errorMessage = null) }
+    if (tab in setOf(AdminConsoleTab.PLAYERS, AdminConsoleTab.WITHDRAW, AdminConsoleTab.DEPOSIT, AdminConsoleTab.MATCHES)) {
+      loadDashboard(silent = true)
+    }
   }
 
   fun selectModeFilter(mode: String?) {
@@ -323,11 +332,16 @@ class AdminStatsViewModel(
   }
 
   fun openManagePlayerWallet(player: Profile) {
-    _uiState.update { it.copy(managingWalletPlayer = player, errorMessage = null) }
+    _uiState.update { it.copy(managingWalletPlayer = player, walletModalError = null, errorMessage = null) }
   }
 
   fun closeManagePlayerWallet() {
-    _uiState.update { it.copy(managingWalletPlayer = null) }
+    if (_uiState.value.isMutatingWallet) return
+    _uiState.update { it.copy(managingWalletPlayer = null, walletModalError = null) }
+  }
+
+  fun clearWalletModalError() {
+    _uiState.update { it.copy(walletModalError = null) }
   }
 
   fun loadExactPlayerCount() {
@@ -364,6 +378,8 @@ class AdminStatsViewModel(
               slotCountsByTournamentId = snap.slotCountsByTournamentId,
               walletRequests = snap.walletRequests,
               players = snap.players,
+              walletTransactionsByUserId = snap.walletTransactionsByUserId,
+              entriesByUserId = snap.entriesByUserId,
               bannedPhones = snap.bannedPhones,
               bannedTableAvailable = snap.bannedTableAvailable,
               modeBannerUrls = if (remoteBanners.isNotEmpty()) it.modeBannerUrls + remoteBanners else it.modeBannerUrls,
@@ -755,22 +771,36 @@ class AdminStatsViewModel(
     }
   }
 
-  fun moderateWalletRequest(requestId: String, newStatus: String, adminNote: String? = null) {
-    if (!_uiState.value.isAdminUnlocked) return
+  fun moderateWalletRequest(
+    requestId: String,
+    newStatus: String,
+    adminNote: String? = null,
+    onSuccess: (updated: WalletRequest, message: String) -> Unit = { _, _ -> },
+  ) {
+    if (!_uiState.value.isAdminUnlocked || _uiState.value.isMutating) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
       when (val res = adminStatsRepository.updateWalletRequestStatus(requestId, newStatus, adminNote)) {
         is RepoResult.Success -> {
+          val updated = res.data
+          val isRejectedEscrowWithdraw = updated.type.equals("withdrawal", ignoreCase = true) &&
+            newStatus.equals("rejected", ignoreCase = true) &&
+            updated.escrow_deducted == true
+          val msg = when {
+            isRejectedEscrowWithdraw -> "Withdrawal rejected and refunded to Winnings balance."
+            updated.type.equals("withdrawal", ignoreCase = true) && newStatus.equals("approved", ignoreCase = true) ->
+              "Withdrawal marked as PAID."
+            else -> "Request ${newStatus.lowercase()}."
+          }
           _uiState.update { state ->
             state.copy(
               isMutating = false,
-              walletRequests = state.walletRequests.map { if (it.id == requestId) res.data else it },
-              actionMessage = "Request ${newStatus.lowercase()}.",
+              walletRequests = state.walletRequests.map { if (it.id == requestId) updated else it },
+              actionMessage = msg,
             )
           }
-          if (newStatus.equals("approved", ignoreCase = true)) {
-            loadDashboard(silent = true)
-          }
+          loadDashboard(silent = true)
+          onSuccess(updated, msg)
         }
         is RepoResult.Error -> {
           _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
@@ -785,25 +815,50 @@ class AdminStatsViewModel(
     amount: Double,
     countAsWinnings: Boolean,
     reason: String?,
+    onSuccess: (updated: Profile, message: String) -> Unit = { _, _ -> },
   ) {
-    if (!_uiState.value.isAdminUnlocked) return
+    if (!_uiState.value.isAdminUnlocked || _uiState.value.isMutatingWallet) return
+    if (!amount.isFinite() || amount <= 0.0) {
+      _uiState.update { it.copy(walletModalError = "Amount must be greater than ₹0.") }
+      return
+    }
     viewModelScope.launch {
-      _uiState.update { it.copy(isMutatingWallet = true, errorMessage = null, actionMessage = null) }
+      _uiState.update { it.copy(isMutatingWallet = true, walletModalError = null, errorMessage = null, actionMessage = null) }
       when (val res = adminStatsRepository.adjustPlayerWallet(playerId, isCredit, amount, countAsWinnings, reason)) {
         is RepoResult.Success -> {
           val updated = res.data
-          val verb = if (isCredit) "Credited" else "Deducted"
+          val amountLabel = if (amount % 1.0 == 0.0) amount.toInt().toString() else String.format(java.util.Locale.US, "%.2f", amount)
+          val bucketLabel = if (countAsWinnings) "Winnings" else "Deposit"
+          val playerLabel = updated.in_game_name?.takeIf { it.isNotBlank() } ?: "player"
+          val message = if (isCredit) {
+            "Credited ₹$amountLabel to $bucketLabel for $playerLabel"
+          } else {
+            "Deducted ₹$amountLabel from $bucketLabel for $playerLabel"
+          }
           _uiState.update { state ->
             state.copy(
               isMutatingWallet = false,
               managingWalletPlayer = null,
+              walletModalError = null,
               players = state.players.map { if (it.id == updated.id) updated else it },
-              actionMessage = "$verb ₹${amount.toInt()} for ${updated.in_game_name ?: "player"}.",
+              actionMessage = message,
             )
           }
+          loadDashboard(silent = true)
+          onSuccess(updated, message)
         }
         is RepoResult.Error -> {
-          _uiState.update { it.copy(isMutatingWallet = false, errorMessage = res.message) }
+          _uiState.update {
+            it.copy(
+              isMutatingWallet = false,
+              walletModalError = res.message,
+              errorMessage = res.message,
+            )
+          }
+          // If the RPC updated the balance before logging failed, refresh dashboard so stale numbers aren't shown.
+          if (res.message.startsWith("Balance updated", ignoreCase = true)) {
+            loadDashboard(silent = true)
+          }
         }
       }
     }

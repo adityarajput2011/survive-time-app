@@ -26,6 +26,7 @@ import com.example.data.model.Profile
 import com.example.data.model.ProfileFcmTokenUpdateRequest
 import com.example.data.model.ProfileInsertRequest
 import com.example.data.model.ProfileUpdateRequest
+import com.example.data.model.RequestWithdrawalEscrowRpcRequest
 import com.example.data.model.SendRoomNotificationRequest
 import com.example.data.model.StorageSignRequest
 import com.example.data.model.StorageSignResponse
@@ -100,6 +101,7 @@ interface SupabaseRestApi {
   @POST("rest/v1/rpc/lookup_auth_email_by_phone")
   suspend fun lookupAuthEmailByPhone(
     @Body body: LookupAuthEmailByPhoneRequest,
+    @Header("Authorization") authorization: String? = null,
   ): Response<ResponseBody>
 
   @Headers("Prefer: resolution=merge-duplicates,return=representation")
@@ -142,6 +144,7 @@ interface SupabaseRestApi {
     @Query("order") order: String = "starts_at.asc.nullslast,created_at.asc,id.asc",
     @Query("mode") modeFilter: String? = null,
     @Query("or") orFilter: String? = null,
+    @Query("status") statusFilter: String? = null,
     @Query("offset") offset: Int = 0,
     @Query("limit") limit: Int = 25,
   ): Response<List<Tournament>>
@@ -261,6 +264,24 @@ interface SupabaseRestApi {
     @Query("order") order: String = "created_at.desc",
     @Query("limit") limit: Int = 100,
   ): Response<List<WalletLedgerEntry>>
+
+  @GET("rest/v1/wallet_transactions")
+  suspend fun getAllWalletTransactions(
+    @Query("select") select: String = "*",
+    @Query("order") order: String = "created_at.desc",
+    @Query("limit") limit: Int = 500,
+  ): Response<List<WalletLedgerEntry>>
+
+  @GET("rest/v1/tournament_participants")
+  suspend fun getAllTournamentParticipants(
+    @Query("select") select: String = "id,tournament_id,user_id,payout",
+    @Query("limit") limit: Int = 500,
+  ): Response<List<TournamentEntry>>
+
+  @POST("rest/v1/rpc/request_withdrawal_escrow")
+  suspend fun requestWithdrawalEscrow(
+    @Body body: RequestWithdrawalEscrowRpcRequest,
+  ): Response<WalletRequest>
 
   @Headers("Prefer: return=representation")
   @POST("rest/v1/wallet_requests")

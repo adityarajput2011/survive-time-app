@@ -44,14 +44,14 @@ class AuthViewModel(
   init {
     viewModelScope.launch {
       authRepository.sessionFlow.collect { session ->
-        val authenticated = session.isAuthenticated
+        val authenticated = session.isAuthenticated || session.hasRefreshableSession
         _uiState.update {
           it.copy(
             isInitializing = false,
             isAuthenticated = authenticated,
             userId = session.userId,
             userEmail = session.userEmail,
-            profile = if (authenticated) it.profile else null,
+            profile = if (authenticated && session.userId == it.userId) it.profile else null,
           )
         }
         if (
@@ -72,6 +72,8 @@ class AuthViewModel(
   private fun loadOrCreateProfile(userId: String, email: String?) {
     viewModelScope.launch {
       _uiState.update { it.copy(isLoadingProfile = true) }
+      // Proactively refresh access token on cold start / rebuild so valid sessions never drop.
+      authRepository.refreshSessionIfNeeded()
       when (val result = authRepository.ensureProfile(userId, email)) {
         is RepoResult.Success -> {
           _uiState.update {

@@ -5,6 +5,7 @@ import com.example.data.model.JoinTournamentAtomicRpcRequest
 import com.example.data.model.Notice
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
+import com.example.data.model.isActiveLobby
 import com.example.data.remote.SupabaseClient
 import com.example.ui.components.sortTournamentsChronologically
 import com.squareup.moshi.Moshi
@@ -224,6 +225,7 @@ class TournamentRepository(
       val response = client.restApi.getTournaments(
         modeFilter = directModeFilter,
         orFilter = orModeFilter,
+        statusFilter = "not.in.(archived,completed,ended,finished,cancelled,canceled,draft)",
         offset = offset,
         limit = PAGE_SIZE,
       )
@@ -233,14 +235,18 @@ class TournamentRepository(
           isUnauthorized = response.code() == 401,
         )
       }
-      val items = sortTournamentsChronologically(
-        response.body().orEmpty().filterNot { it.status.trim().equals("archived", ignoreCase = true) }
-      )
-      val total = client.parseContentRangeTotal(response)
+      val rawBody = response.body().orEmpty()
+      val items = sortTournamentsChronologically(rawBody.filter { it.isActiveLobby() })
+      val rawTotal = client.parseContentRangeTotal(response)
+      val total = when {
+        offset == 0 && items.isEmpty() -> 0L
+        offset == 0 && rawBody.size < PAGE_SIZE -> items.size.toLong()
+        else -> rawTotal
+      }
       val hasMore = if (total != null) {
         (offset + items.size) < total
       } else {
-        items.size >= PAGE_SIZE
+        rawBody.size >= PAGE_SIZE
       }
       RepoResult.Success(
         PaginatedTournaments(

@@ -82,6 +82,8 @@ import com.example.data.model.BannedPhone
 import com.example.data.model.DEFAULT_FALLBACK_UPI
 import com.example.data.model.FirestoreTelemetrySnapshot
 import com.example.data.model.Profile
+import com.example.data.model.TournamentEntry
+import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.repository.ADMIN_PHONE
 import com.example.data.repository.normalizePhone10
@@ -114,6 +116,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.WalletModerationFilter
+import com.example.ui.viewmodel.computeWalletBalanceBreakdown
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -543,11 +546,17 @@ fun AdminWalletModerationTabV2(
       },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          val isEscrowWithdraw = target.type.equals("withdrawal", ignoreCase = true) && target.escrow_deducted == true
           Text(
-            text = if (newStatus == "approved") {
-              "Approving updates the player's Supabase wallet balance atomically and writes a ledger entry."
-            } else {
-              "Add an optional reason visible to the player and audit log."
+            text = when {
+              newStatus == "approved" && isEscrowWithdraw ->
+                "Marks this withdrawal as PAID. No second deduction is made — ${formatCurrency(target.amount)} was already held from Winnings when requested."
+              newStatus == "rejected" && isEscrowWithdraw ->
+                "Marks this withdrawal as REJECTED and atomically refunds ${formatCurrency(target.amount)} back into the player's Winnings balance."
+              newStatus == "approved" ->
+                "Approving updates the player's Supabase wallet balance atomically and writes a ledger entry."
+              else ->
+                "Add an optional reason visible to the player and audit log."
             },
             style = MaterialTheme.typography.bodySmall,
           )
@@ -592,6 +601,9 @@ fun AdminWalletModerationTabV2(
 fun AdminPlayersTabContentV2(
   exactCount: Long?,
   players: List<Profile>,
+  walletRequests: List<WalletRequest> = emptyList(),
+  walletTransactionsByUserId: Map<String, List<WalletLedgerEntry>> = emptyMap(),
+  entriesByUserId: Map<String, List<TournamentEntry>> = emptyMap(),
   bannedPhones: List<BannedPhone>,
   isMutating: Boolean,
   onManageWallet: (Profile) -> Unit,
@@ -781,8 +793,26 @@ fun AdminPlayersTabContentV2(
       val isBanned = player.is_banned == true || bannedPhones.any { normalizePhone10(it.phone) == phone10 && phone10.isNotBlank() }
       val ign = player.in_game_name?.takeIf { it.isNotBlank() } ?: "Unnamed Survivor"
       val initial = ign.firstOrNull()?.uppercaseChar()?.toString() ?: "S"
-      val depBal = player.deposit_balance ?: player.wallet_balance
-      val winBal = player.winning_balance ?: 0.0
+      val breakdown = remember(
+        player.id,
+        player.wallet_balance,
+        player.deposit_balance,
+        player.winning_balance,
+        walletRequests,
+        walletTransactionsByUserId,
+        entriesByUserId,
+      ) {
+        computeWalletBalanceBreakdown(
+          totalBalance = player.wallet_balance,
+          requests = walletRequests.filter { it.user_id == player.id },
+          userEntries = entriesByUserId[player.id].orEmpty(),
+          profileDepositBalance = player.deposit_balance,
+          profileWinningBalance = player.winning_balance,
+          ledgerEntries = walletTransactionsByUserId[player.id].orEmpty(),
+        )
+      }
+      val winBal = breakdown.winningBalance
+      val depBal = breakdown.depositBalance
 
       NeonGlowCard(
         cornerRadius = 14.dp,
@@ -1089,7 +1119,12 @@ fun AdminPlayersTabContentV2(
 @Composable
 fun ManagePlayerWalletSheet(
   player: Profile,
+  walletRequests: List<WalletRequest> = emptyList(),
+  walletLedgerEntries: List<WalletLedgerEntry> = emptyList(),
+  playerEntries: List<TournamentEntry> = emptyList(),
   isSubmitting: Boolean,
+  walletError: String? = null,
+  onClearError: () -> Unit = {},
   onDismiss: () -> Unit,
   onSubmit: (isCredit: Boolean, amount: Double, countAsWinnings: Boolean, reason: String?) -> Unit,
 ) {
@@ -1097,19 +1132,52 @@ fun ManagePlayerWalletSheet(
   var amountText by rememberSaveable(player.id) { mutableStateOf("50") }
   var noteText by rememberSaveable(player.id) { mutableStateOf("") }
   var countAsWinnings by rememberSaveable(player.id) { mutableStateOf(false) }
+  var awaitingLargeConfirm by remember(player.id) { mutableStateOf(false) }
+  var lastSubmitTapMs by remember(player.id) { mutableStateOf(0L) }
 
-  val parsedAmount = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-  val currentTotal = player.wallet_balance
-  val currentDep = player.deposit_balance ?: currentTotal
-  val currentWin = player.winning_balance ?: 0.0
+  val parsedAmount = amountText.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+  val breakdown = remember(
+    player.id,
+    player.wallet_balance,
+    player.deposit_balance,
+    player.winning_balance,
+    walletRequests,
+    walletLedgerEntries,
+    playerEntries,
+  ) {
+    computeWalletBalanceBreakdown(
+      totalBalance = player.wallet_balance,
+      requests = walletRequests,
+      userEntries = playerEntries,
+      profileDepositBalance = player.deposit_balance,
+      profileWinningBalance = player.winning_balance,
+      ledgerEntries = walletLedgerEntries,
+    )
+  }
+  val currentTotal = breakdown.totalBalance
+  val currentWin = breakdown.winningBalance
+  val currentDep = breakdown.depositBalance
+
+  val bucketLabel = if (countAsWinnings) "Winnings" else "Deposit"
+  val selectedBucketCurrent = if (countAsWinnings) currentWin else currentDep
+  val exceedsBucketOnDebit = !isCredit && parsedAmount > selectedBucketCurrent + 0.001
+
   val delta = if (isCredit) parsedAmount else -parsedAmount
-  val newTotal = (currentTotal + delta).coerceAtLeast(0.0)
   val newDep = if (countAsWinnings) currentDep else (currentDep + delta).coerceAtLeast(0.0)
   val newWin = if (countAsWinnings) (currentWin + delta).coerceAtLeast(0.0) else currentWin
+  val newTotal = (newDep + newWin).coerceAtLeast(0.0)
+
   val displayAmountInt = if (parsedAmount % 1.0 == 0.0) parsedAmount.toInt().toString() else String.format(Locale.US, "%.2f", parsedAmount)
+  val isLargeAmount = parsedAmount >= 500.0
+  val canSubmit = !isSubmitting && parsedAmount > 0.0 && !exceedsBucketOnDebit
+
+  val resetDraftGuards = {
+    awaitingLargeConfirm = false
+    if (!walletError.isNullOrBlank()) onClearError()
+  }
 
   Dialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = { if (!isSubmitting) onDismiss() },
     properties = DialogProperties(usePlatformDefaultWidth = false),
   ) {
     NeonGlowCard(
@@ -1147,7 +1215,11 @@ fun ManagePlayerWalletSheet(
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Surface(
-            onClick = { isCredit = true },
+            onClick = {
+              isCredit = true
+              resetDraftGuards()
+            },
+            enabled = !isSubmitting,
             shape = RoundedCornerShape(10.dp),
             color = if (isCredit) EmeraldContainer else NeonInputFill,
             border = BorderStroke(1.dp, if (isCredit) EmeraldVerified else NeonCardBorder.copy(alpha = 0.35f)),
@@ -1165,7 +1237,11 @@ fun ManagePlayerWalletSheet(
             }
           }
           Surface(
-            onClick = { isCredit = false },
+            onClick = {
+              isCredit = false
+              resetDraftGuards()
+            },
+            enabled = !isSubmitting,
             shape = RoundedCornerShape(10.dp),
             color = if (!isCredit) DangerBg else NeonInputFill,
             border = BorderStroke(1.dp, if (!isCredit) DangerBorder else NeonCardBorder.copy(alpha = 0.35f)),
@@ -1194,7 +1270,11 @@ fun ManagePlayerWalletSheet(
           WALLET_PRESET_AMOUNTS.forEach { preset ->
             val active = parsedAmount == preset.toDouble()
             Surface(
-              onClick = { amountText = preset.toString() },
+              onClick = {
+                amountText = preset.toString()
+                resetDraftGuards()
+              },
+              enabled = !isSubmitting,
               shape = RoundedCornerShape(10.dp),
               color = if (active) DeepNeonBlueFill else PureBlack,
               border = BorderStroke(1.dp, if (active) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.4f)),
@@ -1213,7 +1293,14 @@ fun ManagePlayerWalletSheet(
 
         NeonOutlinedTextField(
           value = amountText,
-          onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+          onValueChange = { raw ->
+            val filtered = raw.filter { ch -> ch.isDigit() || ch == '.' }
+            if (filtered.count { it == '.' } <= 1) {
+              amountText = filtered
+              resetDraftGuards()
+            }
+          },
+          enabled = !isSubmitting,
           label = { Text("Amount (₹)") },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           modifier = Modifier
@@ -1223,7 +1310,11 @@ fun ManagePlayerWalletSheet(
 
         NeonOutlinedTextField(
           value = noteText,
-          onValueChange = { noteText = it },
+          onValueChange = {
+            noteText = it
+            if (!walletError.isNullOrBlank()) onClearError()
+          },
+          enabled = !isSubmitting,
           label = { Text("Transaction Note / Reason") },
           modifier = Modifier
             .fillMaxWidth()
@@ -1251,14 +1342,23 @@ fun ManagePlayerWalletSheet(
                 color = GoldPodium,
               )
               Text(
-                text = "Adds to Career Winnings & logs WINNINGS tx",
+                text = when {
+                  isCredit && countAsWinnings -> "Routes 100% to Winnings & logs Admin Winnings Credit"
+                  isCredit -> "Routes 100% to Deposit & logs Admin Deposit Credit"
+                  countAsWinnings -> "Deducts 100% from Winnings & logs Admin Debit"
+                  else -> "Deducts 100% from Deposit & logs Admin Debit"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
               )
             }
             Switch(
               checked = countAsWinnings,
-              onCheckedChange = { countAsWinnings = it },
+              onCheckedChange = {
+                countAsWinnings = it
+                resetDraftGuards()
+              },
+              enabled = !isSubmitting,
               colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.Black,
                 checkedTrackColor = AmberAccent,
@@ -1280,26 +1380,125 @@ fun ManagePlayerWalletSheet(
               Text("Current Balance", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
               Text(formatCurrency(currentTotal), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
             }
+            Text(
+              text = "Current Dep: ${formatCurrency(currentDep)} • Win: ${formatCurrency(currentWin)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted,
+            )
+            HorizontalDivider(color = NeonCardBorder.copy(alpha = 0.25f))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
               Text("New Balance Preview", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = ElectricCyanBright)
-              Text(formatCurrency(newTotal), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold), color = if (isCredit) EmeraldVerified else DangerText)
+              Text(
+                text = formatCurrency(newTotal),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = if (isCredit) EmeraldVerified else DangerText,
+                modifier = Modifier.testTag("wallet_sheet_preview_total"),
+              )
             }
             Text(
               text = "Dep: ${formatCurrency(newDep)} • Win: ${formatCurrency(newWin)}",
-              style = MaterialTheme.typography.labelSmall,
-              color = TextMuted,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = if (countAsWinnings) GoldPodium else ElectricCyanBright,
+              modifier = Modifier.testTag("wallet_sheet_preview_buckets"),
+            )
+            if (parsedAmount > 0.0) {
+              Text(
+                text = "${if (isCredit) "+" else "-"}${formatCurrency(parsedAmount)} → $bucketLabel balance only",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+          }
+        }
+
+        if (exceedsBucketOnDebit) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = DangerBg,
+            border = BorderStroke(1.dp, DangerBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("wallet_sheet_debit_warning"),
+          ) {
+            Text(
+              text = "Insufficient $bucketLabel balance (available: ${formatCurrency(selectedBucketCurrent)}).",
+              style = MaterialTheme.typography.bodySmall,
+              color = DangerText,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
+
+        if (awaitingLargeConfirm && isLargeAmount && canSubmit) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = AmberContainer,
+            border = BorderStroke(1.dp, AmberAccent),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("wallet_sheet_large_confirm_banner"),
+          ) {
+            Text(
+              text = "Large ${if (isCredit) "credit" else "debit"} of ₹$displayAmountInt to $bucketLabel. Tap Confirm below to proceed.",
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              color = GoldPodium,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
+
+        if (!walletError.isNullOrBlank()) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = DangerBg,
+            border = BorderStroke(1.dp, DangerBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("wallet_sheet_error_banner"),
+          ) {
+            Text(
+              text = walletError,
+              style = MaterialTheme.typography.bodySmall,
+              color = DangerText,
+              modifier = Modifier.padding(10.dp),
             )
           }
         }
 
         Button(
-          onClick = { onSubmit(isCredit, parsedAmount, countAsWinnings, noteText.ifBlank { null }) },
-          enabled = !isSubmitting && parsedAmount > 0.0,
+          onClick = {
+            val nowMs = System.currentTimeMillis()
+            if (isSubmitting || nowMs - lastSubmitTapMs < 600L) return@Button
+            if (isLargeAmount && !awaitingLargeConfirm) {
+              awaitingLargeConfirm = true
+              lastSubmitTapMs = nowMs
+              return@Button
+            }
+            lastSubmitTapMs = nowMs
+            awaitingLargeConfirm = false
+            onSubmit(isCredit, parsedAmount, countAsWinnings, noteText.trim().ifBlank { null })
+          },
+          enabled = canSubmit,
           colors = ButtonDefaults.buttonColors(
-            containerColor = if (isCredit) EmeraldContainer else DangerBg,
-            contentColor = if (isCredit) EmeraldVerified else DangerText,
+            containerColor = when {
+              awaitingLargeConfirm && isLargeAmount -> AmberContainer
+              isCredit -> EmeraldContainer
+              else -> DangerBg
+            },
+            contentColor = when {
+              awaitingLargeConfirm && isLargeAmount -> GoldPodium
+              isCredit -> EmeraldVerified
+              else -> DangerText
+            },
           ),
-          border = BorderStroke(1.dp, if (isCredit) EmeraldVerified else DangerBorder),
+          border = BorderStroke(
+            1.dp,
+            when {
+              awaitingLargeConfirm && isLargeAmount -> AmberAccent
+              isCredit -> EmeraldVerified
+              else -> DangerBorder
+            },
+          ),
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier
             .fillMaxWidth()
@@ -1307,10 +1506,25 @@ fun ManagePlayerWalletSheet(
             .testTag("wallet_sheet_submit_button"),
         ) {
           if (isSubmitting) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+              Text(
+                text = if (isCredit) "CREDITING..." else "DEDUCTING...",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+              )
+            }
           } else {
+            val prefix = when {
+              awaitingLargeConfirm && isLargeAmount && isCredit -> "CONFIRM CREDIT"
+              awaitingLargeConfirm && isLargeAmount -> "CONFIRM DEDUCT"
+              isCredit -> "CREDIT"
+              else -> "DEDUCT"
+            }
             Text(
-              text = "${if (isCredit) "CREDIT" else "DEDUCT"} ₹$displayAmountInt",
+              text = "$prefix ₹$displayAmountInt",
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
             )
           }
@@ -1318,6 +1532,7 @@ fun ManagePlayerWalletSheet(
 
         TextButton(
           onClick = onDismiss,
+          enabled = !isSubmitting,
           modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
           Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)

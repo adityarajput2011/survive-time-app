@@ -33,6 +33,9 @@ data class StoredSession(
 ) {
   val isAuthenticated: Boolean
     get() = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
+
+  val hasRefreshableSession: Boolean
+    get() = !refreshToken.isNullOrBlank() && !userId.isNullOrBlank()
 }
 
 class SessionStore(private val context: Context) {
@@ -109,21 +112,41 @@ class SessionStore(private val context: Context) {
   }
 
   suspend fun savePhoneEmailMapping(normalizedPhone: String, email: String) {
-    if (normalizedPhone.isBlank() || email.isBlank()) return
-    val key = stringPreferencesKey("phone_email_${normalizedPhone.filter { it.isDigit() }}")
+    val digits = normalizedPhone.filter { it.isDigit() }
+    val cleanEmail = email.trim()
+    if (digits.isBlank() || cleanEmail.isBlank()) return
+    val last10 = when {
+      digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+      digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+      digits.length == 13 && digits.startsWith("091") -> digits.drop(3)
+      digits.length == 14 && digits.startsWith("0091") -> digits.drop(4)
+      digits.length > 10 -> digits.takeLast(10)
+      else -> digits
+    }
     context.sessionDataStore.edit { prefs ->
-      prefs[key] = email.trim()
+      prefs[stringPreferencesKey("phone_email_$digits")] = cleanEmail
+      if (last10.length == 10) {
+        prefs[stringPreferencesKey("phone_email_$last10")] = cleanEmail
+        prefs[stringPreferencesKey("phone_email_91$last10")] = cleanEmail
+      }
     }
   }
 
   suspend fun getEmailForPhone(normalizedPhone: String): String? {
     val digits = normalizedPhone.filter { it.isDigit() }
     if (digits.isBlank()) return null
-    val key = stringPreferencesKey("phone_email_$digits")
-    val last10 = if (digits.length > 10) digits.takeLast(10) else digits
-    val last10Key = stringPreferencesKey("phone_email_$last10")
+    val last10 = when {
+      digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+      digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+      digits.length == 13 && digits.startsWith("091") -> digits.drop(3)
+      digits.length == 14 && digits.startsWith("0091") -> digits.drop(4)
+      digits.length > 10 -> digits.takeLast(10)
+      else -> digits
+    }
     val prefs = context.sessionDataStore.data.first()
-    return prefs[key] ?: prefs[last10Key]
+    return prefs[stringPreferencesKey("phone_email_$digits")]
+      ?: prefs[stringPreferencesKey("phone_email_91$last10")]
+      ?: prefs[stringPreferencesKey("phone_email_$last10")]
   }
 
   val pollVoteFlow: Flow<String?> = context.sessionDataStore.data.map { prefs ->

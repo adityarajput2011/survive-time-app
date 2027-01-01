@@ -7,6 +7,8 @@ import com.example.data.local.SessionStore
 import com.example.data.model.Notice
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
+import com.example.data.model.isActiveLobby
+import com.example.data.model.isFreeMatch
 import com.example.data.remote.RealtimeEvent
 import com.example.data.repository.RepoResult
 import com.example.data.repository.TournamentRepository
@@ -37,6 +39,8 @@ data class MatchesUiState(
   val selectedModeFilter: String? = null,
   val selectedTeamSizeFilter: TeamSizeFilter = TeamSizeFilter.ALL,
   val modeLobbyCounts: Map<String, Int> = emptyMap(),
+  val activeLobbyCount: Int = 0,
+  val activeFreeLobbyCount: Int = 0,
   val modeBannerUrls: Map<String, String> = emptyMap(),
   val currentPage: Int = 0,
   val totalCount: Long? = null,
@@ -86,6 +90,55 @@ class MatchesViewModel(
   private val userEntriesMutex = Mutex()
   private val detailsMutex = Mutex()
   private val recentOptimisticJoins = linkedMapOf<String, Pair<Long, TournamentEntry>>()
+  private var cachedAllActiveTournaments: Map<String, Tournament> = emptyMap()
+  private var hasLoadedUnfilteredFeed: Boolean = false
+
+  private data class ComputedLobbyCounts(
+    val modeLobbyCounts: Map<String, Int>,
+    val activeLobbyCount: Int,
+    val activeFreeLobbyCount: Int,
+  )
+
+  private fun recomputeLobbyCounts(
+    current: MatchesUiState,
+    tournaments: List<Tournament>,
+    hiddenOrJoinedIds: Set<String>,
+    modeFilter: String?,
+  ): ComputedLobbyCounts {
+    val activeUnjoined = tournaments.filter {
+      it.isActiveLobby() && it.resolvedId() !in hiddenOrJoinedIds
+    }
+    return if (modeFilter == null) {
+      hasLoadedUnfilteredFeed = true
+      cachedAllActiveTournaments = tournaments
+        .filter { it.isActiveLobby() && it.resolvedId().isNotBlank() }
+        .associateBy { it.resolvedId() }
+      ComputedLobbyCounts(
+        modeLobbyCounts = activeUnjoined.groupingBy { normalizeModeLabel(it.mode) }.eachCount(),
+        activeLobbyCount = activeUnjoined.size,
+        activeFreeLobbyCount = activeUnjoined.count { it.isFreeMatch() },
+      )
+    } else {
+      val modeKey = normalizeModeLabel(modeFilter)
+      val modeCounts = current.modeLobbyCounts + (modeKey to activeUnjoined.size)
+      if (hasLoadedUnfilteredFeed) {
+        val cachedActiveUnjoined = cachedAllActiveTournaments.values.filter {
+          it.isActiveLobby() && it.resolvedId() !in hiddenOrJoinedIds
+        }
+        ComputedLobbyCounts(
+          modeLobbyCounts = modeCounts,
+          activeLobbyCount = cachedActiveUnjoined.size,
+          activeFreeLobbyCount = cachedActiveUnjoined.count { it.isFreeMatch() },
+        )
+      } else {
+        ComputedLobbyCounts(
+          modeLobbyCounts = modeCounts,
+          activeLobbyCount = activeUnjoined.size,
+          activeFreeLobbyCount = activeUnjoined.count { it.isFreeMatch() },
+        )
+      }
+    }
+  }
 
   private fun candidateUserIds(): List<String> {
     return listOfNotNull(currentUserId, currentProfileId)
@@ -205,7 +258,7 @@ class MatchesViewModel(
       is RealtimeEvent.NoticeChanged -> applyRealtimeNoticeChange(event)
       is RealtimeEvent.ParticipantChanged -> applyRealtimeParticipantChange(event)
       is RealtimeEvent.Reconnected -> refresh(silent = true)
-      is RealtimeEvent.ProfileChanged -> Unit
+      is RealtimeEvent.ProfileChanged, is RealtimeEvent.WalletChanged, is RealtimeEvent.AdminDataChanged -> Unit
     }
   }
 
@@ -233,12 +286,25 @@ class MatchesViewModel(
       val updatedList = when (event.eventType) {
         "DELETE" -> {
           val targetId = event.oldId ?: event.newRecord?.id
-          if (targetId != null) current.tournaments.filterNot { it.id == targetId } else current.tournaments
+          if (targetId != null) {
+            cachedAllActiveTournaments = cachedAllActiveTournaments - targetId
+            current.tournaments.filterNot { it.id == targetId }
+          } else {
+            current.tournaments
+          }
         }
         "INSERT", "UPDATE" -> {
           val record = event.newRecord ?: return@update current
-          val isArchived = record.status.trim().equals("archived", ignoreCase = true)
-          val matchesFilter = !isArchived && tournamentRepository.matchesModeFilter(record, activeFilter)
+          val isActive = record.isActiveLobby()
+          val rid = record.resolvedId()
+          if (rid.isNotBlank()) {
+            cachedAllActiveTournaments = if (isActive) {
+              cachedAllActiveTournaments + (rid to record)
+            } else {
+              cachedAllActiveTournaments - rid
+            }
+          }
+          val matchesFilter = isActive && tournamentRepository.matchesModeFilter(record, activeFilter)
           val exists = current.tournaments.any { it.id == record.id }
           when {
             exists && matchesFilter -> current.tournaments.map { if (it.id == record.id) record else it }
@@ -272,13 +338,12 @@ class MatchesViewModel(
         else -> current.joinedTournamentsById
       }
 
-      val updatedCounts = if (activeFilter == null) {
-        updatedList.filterNot { current.userEntriesByTournamentId.containsKey(it.id) }
-          .groupingBy { normalizeModeLabel(it.mode) }
-          .eachCount()
-      } else {
-        current.modeLobbyCounts
-      }
+      val computed = recomputeLobbyCounts(
+        current = current,
+        tournaments = updatedList,
+        hiddenOrJoinedIds = current.userEntriesByTournamentId.keys + current.hiddenForMeIds,
+        modeFilter = activeFilter,
+      )
 
       val updatedSlotCounts = if (event.eventType in setOf("INSERT", "UPDATE") && event.newRecord != null) {
         val record = event.newRecord
@@ -301,7 +366,9 @@ class MatchesViewModel(
         tournaments = sortTournamentsChronologically(updatedList),
         joinedTournamentsById = updatedJoinedMap,
         selectedTournament = updatedSelected,
-        modeLobbyCounts = updatedCounts,
+        modeLobbyCounts = computed.modeLobbyCounts,
+        activeLobbyCount = computed.activeLobbyCount,
+        activeFreeLobbyCount = computed.activeFreeLobbyCount,
         slotCountsByTournamentId = updatedSlotCounts,
       )
     }
@@ -400,18 +467,18 @@ class MatchesViewModel(
                 tid.isNotBlank() && current.userEntriesByTournamentId.containsKey(tid)
               }
               .associateBy { it.resolvedId() }
-            val updatedCounts = if (mode == null) {
-              merged.filterNot { current.userEntriesByTournamentId.containsKey(it.resolvedId()) }
-                .groupingBy { normalizeModeLabel(it.mode) }
-                .eachCount()
-            } else {
-              val unjoinedCount = merged.count { !current.userEntriesByTournamentId.containsKey(it.resolvedId()) }
-              current.modeLobbyCounts + (normalizeModeLabel(mode) to unjoinedCount)
-            }
+            val computed = recomputeLobbyCounts(
+              current = current,
+              tournaments = merged,
+              hiddenOrJoinedIds = current.userEntriesByTournamentId.keys + current.hiddenForMeIds,
+              modeFilter = mode,
+            )
             current.copy(
               tournaments = merged,
               joinedTournamentsById = updatedJoinedMap,
-              modeLobbyCounts = updatedCounts,
+              modeLobbyCounts = computed.modeLobbyCounts,
+              activeLobbyCount = computed.activeLobbyCount,
+              activeFreeLobbyCount = computed.activeFreeLobbyCount,
               currentPage = pageData.page,
               totalCount = pageData.totalCount,
               hasMore = pageData.hasMore,
@@ -519,21 +586,19 @@ class MatchesViewModel(
             val mergedJoined = (state.joinedTournamentsById + knownFromFeed)
               .filterKeys { entryMap.containsKey(it) }
             val nextHidden = state.hiddenForMeIds + entryMap.keys
-            val updatedCounts = if (state.selectedModeFilter == null) {
-              state.tournaments
-                .filterNot { it.resolvedId() in nextHidden }
-                .groupingBy { normalizeModeLabel(it.mode) }
-                .eachCount()
-            } else {
-              val modeKey = normalizeModeLabel(state.selectedModeFilter)
-              val unjoinedCount = state.tournaments.count { it.resolvedId() !in nextHidden }
-              state.modeLobbyCounts + (modeKey to unjoinedCount)
-            }
+            val computed = recomputeLobbyCounts(
+              current = state,
+              tournaments = state.tournaments,
+              hiddenOrJoinedIds = entryMap.keys + nextHidden,
+              modeFilter = state.selectedModeFilter,
+            )
             state.copy(
               userEntriesByTournamentId = entryMap,
               joinedTournamentsById = mergedJoined,
               hiddenForMeIds = nextHidden,
-              modeLobbyCounts = updatedCounts,
+              modeLobbyCounts = computed.modeLobbyCounts,
+              activeLobbyCount = computed.activeLobbyCount,
+              activeFreeLobbyCount = computed.activeFreeLobbyCount,
             )
           }
 
@@ -695,16 +760,12 @@ class MatchesViewModel(
                 state.joinedTournamentsById - cleanTournamentId
               else -> state.joinedTournamentsById
             }
-            val updatedCounts = if (state.selectedModeFilter == null) {
-              updatedList
-                .filterNot { updatedUserEntries.containsKey(it.resolvedId()) }
-                .groupingBy { normalizeModeLabel(it.mode) }
-                .eachCount()
-            } else {
-              val modeKey = normalizeModeLabel(state.selectedModeFilter)
-              val unjoinedCount = updatedList.count { !updatedUserEntries.containsKey(it.resolvedId()) }
-              state.modeLobbyCounts + (modeKey to unjoinedCount)
-            }
+            val computed = recomputeLobbyCounts(
+              current = state,
+              tournaments = updatedList,
+              hiddenOrJoinedIds = updatedUserEntries.keys + state.hiddenForMeIds,
+              modeFilter = state.selectedModeFilter,
+            )
 
             state.copy(
               tournaments = updatedList,
@@ -716,7 +777,9 @@ class MatchesViewModel(
               },
               userEntriesByTournamentId = updatedUserEntries,
               joinedTournamentsById = updatedJoinedMap,
-              modeLobbyCounts = updatedCounts,
+              modeLobbyCounts = computed.modeLobbyCounts,
+              activeLobbyCount = computed.activeLobbyCount,
+              activeFreeLobbyCount = computed.activeFreeLobbyCount,
               slotCountsByTournamentId = state.slotCountsByTournamentId + (cleanTournamentId to liveCount.toLong()),
               isLoadingDetails = false,
               detailsError = null,
@@ -759,18 +822,18 @@ class MatchesViewModel(
               tid.isNotBlank() && current.userEntriesByTournamentId.containsKey(tid)
             }
             .associateBy { it.resolvedId() }
-          val updatedCounts = if (mode == null) {
-            merged.filterNot { current.userEntriesByTournamentId.containsKey(it.resolvedId()) }
-              .groupingBy { normalizeModeLabel(it.mode) }
-              .eachCount()
-          } else {
-            val unjoinedCount = merged.count { !current.userEntriesByTournamentId.containsKey(it.resolvedId()) }
-            current.modeLobbyCounts + (normalizeModeLabel(mode) to unjoinedCount)
-          }
+          val computed = recomputeLobbyCounts(
+            current = current,
+            tournaments = merged,
+            hiddenOrJoinedIds = current.userEntriesByTournamentId.keys + current.hiddenForMeIds,
+            modeFilter = mode,
+          )
           current.copy(
             tournaments = merged,
             joinedTournamentsById = updatedJoinedMap,
-            modeLobbyCounts = updatedCounts,
+            modeLobbyCounts = computed.modeLobbyCounts,
+            activeLobbyCount = computed.activeLobbyCount,
+            activeFreeLobbyCount = computed.activeFreeLobbyCount,
             currentPage = pageData.page,
             totalCount = pageData.totalCount,
             hasMore = pageData.hasMore,
@@ -819,8 +882,7 @@ class MatchesViewModel(
     val alreadyJoined = state.userEntriesByTournamentId.containsKey(cleanTournamentId)
     val filled = state.slotCountsByTournamentId[cleanTournamentId]?.toInt() ?: normalized.resolvedJoinedCount()
     val isFull = normalized.max_slots > 0 && filled >= normalized.max_slots
-    val statusLower = normalized.status.trim().lowercase()
-    val isClosed = statusLower in setOf("completed", "finished", "cancelled", "archived")
+    val isClosed = !normalized.isActiveLobby()
 
     if (alreadyJoined || isFull || isClosed) {
       openTournamentDetails(normalized)
@@ -987,18 +1049,12 @@ class MatchesViewModel(
             }
             val nextUserEntries = state.userEntriesByTournamentId + (cleanTournamentId to joinedEntry)
             val nextHiddenForMe = state.hiddenForMeIds + cleanTournamentId
-            val updatedModeCounts = if (state.selectedModeFilter == null) {
-              updatedTournaments
-                .filterNot { it.resolvedId() in nextHiddenForMe || nextUserEntries.containsKey(it.resolvedId()) }
-                .groupingBy { normalizeModeLabel(it.mode) }
-                .eachCount()
-            } else {
-              val modeKey = normalizeModeLabel(state.selectedModeFilter)
-              val unjoinedCount = updatedTournaments.count {
-                it.resolvedId() !in nextHiddenForMe && !nextUserEntries.containsKey(it.resolvedId())
-              }
-              state.modeLobbyCounts + (modeKey to unjoinedCount)
-            }
+            val computed = recomputeLobbyCounts(
+              current = state,
+              tournaments = updatedTournaments,
+              hiddenOrJoinedIds = nextUserEntries.keys + nextHiddenForMe,
+              modeFilter = state.selectedModeFilter,
+            )
 
             state.copy(
               tournaments = updatedTournaments,
@@ -1007,7 +1063,9 @@ class MatchesViewModel(
               selectedTournament = updatedSelected,
               selectedTournamentEntries = updatedEntries,
               userEntriesByTournamentId = nextUserEntries,
-              modeLobbyCounts = updatedModeCounts,
+              modeLobbyCounts = computed.modeLobbyCounts,
+              activeLobbyCount = computed.activeLobbyCount,
+              activeFreeLobbyCount = computed.activeFreeLobbyCount,
               slotCountsByTournamentId = state.slotCountsByTournamentId + (cleanTournamentId to newFilledCount.toLong()),
             )
           }

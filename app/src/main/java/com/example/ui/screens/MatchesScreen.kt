@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
+import com.example.data.model.isActiveLobby
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.SpinningRefreshIconButton
@@ -136,10 +137,9 @@ fun MatchesScreen(
   val openUpcomingTournaments = remember(state.tournaments, joinedIdsLower) {
     com.example.ui.components.sortTournamentsChronologically(
       state.tournaments.filter { tournament ->
-        val isClosed = tournament.status.trim().lowercase() in setOf("completed", "finished", "cancelled")
         val tidLower = tournament.resolvedId().trim().lowercase()
         val alreadyJoined = tidLower.isNotBlank() && tidLower in joinedIdsLower
-        !isClosed && !alreadyJoined
+        tournament.isActiveLobby() && !alreadyJoined
       }
     )
   }

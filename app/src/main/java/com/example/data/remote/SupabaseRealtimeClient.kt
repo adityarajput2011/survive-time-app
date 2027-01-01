@@ -59,6 +59,17 @@ sealed class RealtimeEvent {
     val entry: TournamentEntry?,
   ) : RealtimeEvent()
 
+  data class WalletChanged(
+    val table: String,
+    val eventType: String,
+    val userId: String?,
+  ) : RealtimeEvent()
+
+  data class AdminDataChanged(
+    val table: String,
+    val eventType: String,
+  ) : RealtimeEvent()
+
   data object Reconnected : RealtimeEvent()
 }
 
@@ -113,6 +124,7 @@ class SupabaseRealtimeClient(
   private var activeWebSocket: WebSocket? = null
   private var activeUserId: String? = null
   private var activeToken: String? = null
+  private var adminMonitoringEnabled: Boolean = false
   private var manuallyStopped: Boolean = true
   private var hasConnectedOnce: Boolean = false
   private var reconnectAttempt: Int = 0
@@ -181,11 +193,39 @@ class SupabaseRealtimeClient(
   }
 
   /**
+   * Enables or disables unfiltered admin realtime channels for profiles, wallet_requests,
+   * and wallet_transactions. Supabase RLS enforces that only authorized admin receives other users' rows.
+   */
+  fun setAdminMonitoring(enabled: Boolean) {
+    synchronized(lock) {
+      if (adminMonitoringEnabled == enabled) return
+      adminMonitoringEnabled = enabled
+      val ws = activeWebSocket ?: return
+      if (manuallyStopped) return
+      if (enabled) {
+        subscribeAdminChannelsLocked(ws, activeToken)
+      } else {
+        listOf(
+          "realtime:admin:profiles",
+          "realtime:admin:wallet_requests",
+          "realtime:admin:wallet_transactions",
+        ).forEach { topic ->
+          if (joinedTopics.remove(topic)) {
+            val leaveMsg = buildEnvelope(topic = topic, event = "phx_leave", payload = emptyMap())
+            runCatching { ws.send(leaveMsg) }
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * Gracefully leaves all channels, cancels heartbeat/reconnect loops, and closes the socket.
    */
   fun disconnect() {
     synchronized(lock) {
       manuallyStopped = true
+      adminMonitoringEnabled = false
       activeUserId = null
       activeToken = null
       hasConnectedOnce = false
@@ -314,6 +354,50 @@ class SupabaseRealtimeClient(
       filter = null,
       token = token,
     )
+
+    val walletTxTopic = "realtime:public:wallet_transactions:$userId"
+    sendJoinLocked(
+      webSocket = webSocket,
+      topic = walletTxTopic,
+      table = "wallet_transactions",
+      filter = "user_id=eq.$userId",
+      token = token,
+    )
+
+    val walletReqTopic = "realtime:public:wallet_requests:$userId"
+    sendJoinLocked(
+      webSocket = webSocket,
+      topic = walletReqTopic,
+      table = "wallet_requests",
+      filter = "user_id=eq.$userId",
+      token = token,
+    )
+
+    if (adminMonitoringEnabled) {
+      subscribeAdminChannelsLocked(webSocket, token)
+    }
+  }
+
+  private fun subscribeAdminChannelsLocked(
+    webSocket: WebSocket,
+    token: String?,
+  ) {
+    val adminTopics = listOf(
+      "realtime:admin:profiles" to "profiles",
+      "realtime:admin:wallet_requests" to "wallet_requests",
+      "realtime:admin:wallet_transactions" to "wallet_transactions",
+    )
+    for ((topic, table) in adminTopics) {
+      if (topic !in joinedTopics) {
+        sendJoinLocked(
+          webSocket = webSocket,
+          topic = topic,
+          table = table,
+          filter = null,
+          token = token,
+        )
+      }
+    }
   }
 
   private fun sendJoinLocked(
@@ -475,6 +559,9 @@ class SupabaseRealtimeClient(
             )
           )
         }
+        if (synchronized(lock) { adminMonitoringEnabled }) {
+          _events.tryEmit(RealtimeEvent.AdminDataChanged(table = table, eventType = changeType))
+        }
       }
       "tournament_participants" -> {
         val entry = recordMap?.let {
@@ -490,6 +577,23 @@ class SupabaseRealtimeClient(
             entry = entry,
           )
         )
+      }
+      "wallet_transactions", "wallet_requests" -> {
+        val txUserId = (recordMap?.get("user_id") as? String)?.takeIf { it.isNotBlank() }
+          ?: (oldRecordMap?.get("user_id") as? String)?.takeIf { it.isNotBlank() }
+        val expectedUserId = synchronized(lock) { activeUserId }
+        if (expectedUserId == null || txUserId == null || txUserId == expectedUserId) {
+          _events.tryEmit(
+            RealtimeEvent.WalletChanged(
+              table = table,
+              eventType = changeType,
+              userId = txUserId ?: expectedUserId,
+            )
+          )
+        }
+        if (synchronized(lock) { adminMonitoringEnabled }) {
+          _events.tryEmit(RealtimeEvent.AdminDataChanged(table = table, eventType = changeType))
+        }
       }
     }
   }

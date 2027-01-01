@@ -57,9 +57,16 @@ data class AuthRefreshRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class SupabaseAuthIdentity(
+  val id: String? = null,
+  val provider: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class SupabaseAuthUser(
   val id: String,
   val email: String? = null,
+  val identities: List<SupabaseAuthIdentity>? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -213,6 +220,24 @@ data class Tournament(
   fun resolvedJoinedCount(): Int = maxOf(joined_slots ?: 0, joined_count ?: 0)
 }
 
+private val INACTIVE_TOURNAMENT_STATUSES = setOf(
+  "archived",
+  "completed",
+  "ended",
+  "finished",
+  "cancelled",
+  "canceled",
+  "draft",
+)
+
+fun Tournament.isActiveLobby(): Boolean {
+  return status.trim().lowercase() !in INACTIVE_TOURNAMENT_STATUSES
+}
+
+fun Tournament.isFreeMatch(): Boolean {
+  return entry_fee <= 0.0 || mode.contains("free", ignoreCase = true)
+}
+
 @JsonClass(generateAdapter = true)
 data class TournamentEntry(
   val id: String = "",
@@ -279,6 +304,8 @@ data class WalletRequest(
   val upi_id: String? = null,
   val status: String = "pending",
   val admin_note: String? = null,
+  val escrow_deducted: Boolean? = null,
+  val idempotency_key: String? = null,
   val created_at: String? = null,
 )
 
@@ -317,6 +344,8 @@ data class WalletLedgerEntry(
   val tournament_id: String? = null,
   val mode: String? = null,
   val match_time: String? = null,
+  val status: String? = null,
+  val request_id: String? = null,
   val created_at: String? = null,
 ) {
   fun resolvedDirection(): String {
@@ -388,6 +417,7 @@ data class WalletTransactionInsertRequest(
   val amount: Double,
   val balance_after: Double? = null,
   val title: String? = null,
+  val subtitle: String? = null,
   val reason: String? = null,
   val description: String? = null,
   val tournament_id: String? = null,
@@ -415,6 +445,15 @@ data class AdminAdjustWalletRpcRequest(
   val p_amount: Double,
   val p_count_as_winnings: Boolean,
   val p_reason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class RequestWithdrawalEscrowRpcRequest(
+  val p_amount: Double,
+  val p_destination: String,
+  val p_min_amount: Double = 50.0,
+  val p_max_amount: Double = 300.0,
+  val p_idempotency_key: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
