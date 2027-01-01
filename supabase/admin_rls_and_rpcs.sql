@@ -304,22 +304,21 @@ begin
 
   v_clean_reason := nullif(trim(p_reason), '');
   v_tx_type := case
-    when p_direction = 'credit' and p_count_as_winnings then 'winning'
     when p_direction = 'credit' then 'deposit'
-    else 'debit'
+    else 'withdrawal'
   end;
   v_tx_title := case
     when p_direction = 'credit' and p_count_as_winnings then 'Admin Winnings Credit'
     when p_direction = 'credit' then 'Admin Deposit Credit'
     else 'Admin Debit'
   end;
-  v_tx_status := case when p_direction = 'credit' then 'APPROVED' else 'COMPLETED' end;
+  v_tx_status := 'completed';
   v_tx_subtitle := case
     when p_direction = 'credit' and p_count_as_winnings then 'Winnings Credit'
     when p_direction = 'credit' then 'Deposit Credit'
     when p_count_as_winnings then 'Winnings Debit'
     else 'Deposit Debit'
-  end || ' • ' || v_tx_status || case when v_clean_reason is not null then ' • ' || v_clean_reason else '' end;
+  end || ' • ' || upper(v_tx_status) || case when v_clean_reason is not null then ' • ' || v_clean_reason else '' end;
 
   if to_regclass('public.wallet_transactions') is not null then
     insert into public.wallet_transactions (
@@ -328,7 +327,7 @@ begin
       p_user_id,
       v_tx_type,
       v_tx_status,
-      round(p_amount)::integer
+      greatest(1, round(p_amount)::integer)
     );
   end if;
 
@@ -506,8 +505,8 @@ begin
     ) values (
       v_uid,
       'withdrawal',
-      'HELD',
-      round(v_amount)::integer,
+      'pending',
+      greatest(1, round(v_amount)::integer),
       v_req.id
     );
   end if;
@@ -603,8 +602,8 @@ begin
         ) values (
           v_req.user_id,
           'deposit',
-          'APPROVED',
-          round(v_req.amount)::integer,
+          'approved',
+          greatest(1, round(v_req.amount)::integer),
           v_req.id
         );
       end if;
@@ -624,7 +623,7 @@ begin
         -- Funds were already locked/deducted at request time: DO NOT deduct a second time.
         if to_regclass('public.wallet_transactions') is not null then
           update public.wallet_transactions
-          set status = 'PAID'
+          set status = 'approved'
           where request_id = v_req.id
             and lower(coalesce(type, '')) = 'withdrawal';
         end if;
@@ -649,8 +648,8 @@ begin
           ) values (
             v_req.user_id,
             'withdrawal',
-            'PAID',
-            round(v_req.amount)::integer,
+            'approved',
+            greatest(1, round(v_req.amount)::integer),
             v_req.id
           );
         end if;
@@ -701,7 +700,7 @@ begin
 
           if to_regclass('public.wallet_transactions') is not null then
             update public.wallet_transactions
-            set status = 'REFUNDED'
+            set status = 'rejected'
             where request_id = v_req.id
               and lower(coalesce(type, '')) = 'withdrawal';
 
@@ -710,8 +709,8 @@ begin
             ) values (
               v_req.user_id,
               'refund',
-              'REFUNDED',
-              round(v_req.amount)::integer,
+              'completed',
+              greatest(1, round(v_req.amount)::integer),
               v_req.id
             );
           end if;

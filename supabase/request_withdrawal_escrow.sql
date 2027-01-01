@@ -65,7 +65,7 @@ create policy "wallet_requests_insert_self_pending"
 --    - Deducts winning_balance and wallet_balance immediately
 --    - Inserts PENDING row into public.wallet_requests (escrow_deducted = true)
 --    - Writes a NEGATIVE entry (-p_amount) into public.wallet_ledger
---    - Writes an audit debit entry (status = 'HELD', request_id) into public.wallet_transactions
+--    - Writes an audit debit entry (type = 'withdrawal', status = 'pending', request_id) into public.wallet_transactions
 create or replace function public.request_withdrawal_escrow(
   p_amount numeric,
   p_destination text,
@@ -215,15 +215,15 @@ begin
     );
   end if;
 
-  -- Write audit row to public.wallet_transactions (integer amount, no direction column)
+  -- Write audit row to public.wallet_transactions (integer > 0, valid type & status)
   if to_regclass('public.wallet_transactions') is not null then
     insert into public.wallet_transactions (
       user_id, type, status, amount, request_id
     ) values (
       v_uid,
       'withdrawal',
-      'HELD',
-      round(v_amount)::integer,
+      'pending',
+      greatest(1, round(v_amount)::integer),
       v_req.id
     );
   end if;
@@ -324,8 +324,8 @@ begin
         ) values (
           v_req.user_id,
           'deposit',
-          'APPROVED',
-          round(v_req.amount)::integer,
+          'approved',
+          greatest(1, round(v_req.amount)::integer),
           v_req.id
         );
       end if;
@@ -345,7 +345,7 @@ begin
         -- Funds were already locked/deducted at request time: DO NOT deduct a second time.
         if to_regclass('public.wallet_transactions') is not null then
           update public.wallet_transactions
-          set status = 'PAID'
+          set status = 'approved'
           where request_id = v_req.id
             and lower(coalesce(type, '')) = 'withdrawal';
         end if;
@@ -370,8 +370,8 @@ begin
           ) values (
             v_req.user_id,
             'withdrawal',
-            'PAID',
-            round(v_req.amount)::integer,
+            'approved',
+            greatest(1, round(v_req.amount)::integer),
             v_req.id
           );
         end if;
@@ -422,7 +422,7 @@ begin
 
           if to_regclass('public.wallet_transactions') is not null then
             update public.wallet_transactions
-            set status = 'REFUNDED'
+            set status = 'rejected'
             where request_id = v_req.id
               and lower(coalesce(type, '')) = 'withdrawal';
 
@@ -431,8 +431,8 @@ begin
             ) values (
               v_req.user_id,
               'refund',
-              'REFUNDED',
-              round(v_req.amount)::integer,
+              'completed',
+              greatest(1, round(v_req.amount)::integer),
               v_req.id
             );
           end if;
