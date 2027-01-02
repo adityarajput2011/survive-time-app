@@ -47,16 +47,83 @@ create policy "tournament_participants_select_authenticated"
 
 -- Backfill existing rows from legacy tournament_entries if that table exists
 do $$
+declare
+  v_has_id boolean;
+  v_has_tid boolean;
+  v_has_uid boolean;
+  v_has_slot boolean;
+  v_has_kills boolean;
+  v_has_rank boolean;
+  v_has_payout boolean;
+  v_has_created_at boolean;
+  v_id_expr text;
+  v_slot_expr text;
+  v_kills_expr text;
+  v_rank_expr text;
+  v_payout_expr text;
+  v_created_expr text;
 begin
   if to_regclass('public.tournament_entries') is not null then
-    insert into public.tournament_participants (
-      id, tournament_id, user_id, slot_number, kills, rank, payout, created_at
-    )
-    select
-      te.id, te.tournament_id, te.user_id, te.slot_number,
-      coalesce(te.kills, 0), te.rank, coalesce(te.payout, 0), coalesce(te.created_at, now())
-    from public.tournament_entries te
-    on conflict (tournament_id, user_id) do nothing;
+    select exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'tournament_id'
+    ) into v_has_tid;
+    select exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'user_id'
+    ) into v_has_uid;
+
+    if v_has_tid and v_has_uid then
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'id'
+      ) into v_has_id;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'slot_number'
+      ) into v_has_slot;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'kills'
+      ) into v_has_kills;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'rank'
+      ) into v_has_rank;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'payout'
+      ) into v_has_payout;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'tournament_entries' and column_name = 'created_at'
+      ) into v_has_created_at;
+
+      v_id_expr := case when v_has_id then 'coalesce(te.id, gen_random_uuid())' else 'gen_random_uuid()' end;
+      v_slot_expr := case when v_has_slot then 'te.slot_number' else 'null::integer' end;
+      v_kills_expr := case when v_has_kills then 'coalesce(te.kills, 0)' else '0' end;
+      v_rank_expr := case when v_has_rank then 'te.rank' else 'null::integer' end;
+      v_payout_expr := case when v_has_payout then 'coalesce(te.payout, 0)' else '0' end;
+      v_created_expr := case when v_has_created_at then 'coalesce(te.created_at, now())' else 'now()' end;
+
+      execute format(
+        $sql$
+          insert into public.tournament_participants (
+            id, tournament_id, user_id, slot_number, kills, rank, payout, created_at
+          )
+          select
+            %s, te.tournament_id, te.user_id, %s, %s, %s, %s, %s
+          from public.tournament_entries te
+          on conflict (tournament_id, user_id) do nothing
+        $sql$,
+        v_id_expr,
+        v_slot_expr,
+        v_kills_expr,
+        v_rank_expr,
+        v_payout_expr,
+        v_created_expr
+      );
+    end if;
   end if;
 end $$;
 
