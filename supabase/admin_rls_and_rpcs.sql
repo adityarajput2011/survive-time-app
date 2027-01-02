@@ -808,7 +808,33 @@ $$;
 revoke all on function public.admin_clear_old_transactions(integer) from public, anon;
 grant execute on function public.admin_clear_old_transactions(integer) to authenticated;
 
--- 9b. Atomic RPC: Delete Match & Idempotently Refund Joined Players (No bucket/direction columns on wallet_transactions)
+-- 9b. Durable per-(match_id, player_id) Refund Idempotency Lock Table
+create table if not exists public.tournament_refund_locks (
+  tournament_id uuid not null,
+  user_id uuid not null,
+  amount numeric(12,2) not null check (amount >= 0),
+  created_at timestamptz not null default now(),
+  primary key (tournament_id, user_id)
+);
+
+alter table public.tournament_refund_locks enable row level security;
+revoke all on table public.tournament_refund_locks from public, anon, authenticated;
+
+do $$
+begin
+  if to_regclass('public.wallet_transactions') is not null then
+    begin
+      create unique index if not exists wallet_transactions_unique_match_refund_idx
+        on public.wallet_transactions (user_id, tournament_id)
+        where lower(coalesce(type, '')) = 'refund' and tournament_id is not null;
+    exception when others then
+      -- Skip index creation only if historical duplicate rows already exist; tournament_refund_locks still prevents new duplicates.
+      null;
+    end;
+  end if;
+end $$;
+
+-- 9c. Atomic RPC: Delete Match & Idempotently Refund Joined Players (No bucket/direction columns on wallet_transactions)
 create or replace function public.admin_delete_tournament_with_refund(
   p_tournament_id uuid
 )
@@ -827,6 +853,7 @@ declare
   v_refund_title text;
   v_match_start timestamptz;
   v_uid uuid;
+  v_lock_uid uuid;
   v_profile public.profiles;
   v_cur_total numeric(12,2);
   v_cur_deposit numeric(12,2);
@@ -836,6 +863,8 @@ declare
   v_already_refunded boolean;
   v_refunded_count integer := 0;
   v_participant_ids uuid[] := array[]::uuid[];
+  v_tp_ids uuid[] := array[]::uuid[];
+  v_te_ids uuid[] := array[]::uuid[];
 begin
   if not public.is_authorized_admin() then
     raise exception 'Access denied: authorized admin 6203098554 required';
@@ -855,6 +884,8 @@ begin
       'deleted', true,
       'archived', false,
       'refunded_count', 0,
+      'refunded_amount_per_player', 0,
+      'total_refunded_amount', 0,
       'already_deleted', true
     );
   end if;
@@ -868,7 +899,9 @@ begin
     return jsonb_build_object(
       'deleted', false,
       'archived', true,
-      'refunded_count', 0
+      'refunded_count', 0,
+      'refunded_amount_per_player', 0,
+      'total_refunded_amount', 0
     );
   end if;
 
@@ -910,21 +943,33 @@ begin
   if v_status in ('upcoming', 'live') and v_fee > 0 then
     if to_regclass('public.tournament_participants') is not null then
       select coalesce(array_agg(distinct tp.user_id), array[]::uuid[])
-      into v_participant_ids
+      into v_tp_ids
       from public.tournament_participants tp
       where tp.tournament_id = p_tournament_id
         and tp.user_id is not null;
     end if;
 
-    if coalesce(array_length(v_participant_ids, 1), 0) = 0 and to_regclass('public.tournament_entries') is not null then
+    if to_regclass('public.tournament_entries') is not null then
       select coalesce(array_agg(distinct te.user_id), array[]::uuid[])
-      into v_participant_ids
+      into v_te_ids
       from public.tournament_entries te
       where te.tournament_id = p_tournament_id
         and te.user_id is not null;
     end if;
 
+    select coalesce(array_agg(distinct u.uid), array[]::uuid[])
+    into v_participant_ids
+    from (
+      select unnest(v_tp_ids) as uid
+      union
+      select unnest(v_te_ids) as uid
+    ) u
+    where u.uid is not null;
+
     foreach v_uid in array coalesce(v_participant_ids, array[]::uuid[]) loop
+      -- Strict per-(match_id, player_id) transaction lock so concurrent deletes can never double-credit.
+      perform pg_advisory_xact_lock(hashtextextended(p_tournament_id::text || ':' || v_uid::text, 0));
+
       v_already_refunded := false;
 
       if to_regclass('public.wallet_transactions') is not null then
@@ -945,6 +990,18 @@ begin
             and wl.direction = 'credit'
             and wl.reason like '%[tid:' || p_tournament_id::text || ']%'
         ) into v_already_refunded;
+      end if;
+
+      if not v_already_refunded then
+        v_lock_uid := null;
+        insert into public.tournament_refund_locks (tournament_id, user_id, amount)
+        values (p_tournament_id, v_uid, v_fee)
+        on conflict (tournament_id, user_id) do nothing
+        returning user_id into v_lock_uid;
+
+        if v_lock_uid is null then
+          v_already_refunded := true;
+        end if;
       end if;
 
       if not v_already_refunded then
@@ -996,7 +1053,8 @@ begin
               v_fee_int,
               v_refund_title,
               v_match_start
-            );
+            )
+            on conflict do nothing;
           end if;
 
           v_refunded_count := v_refunded_count + 1;
@@ -1011,7 +1069,9 @@ begin
   return jsonb_build_object(
     'deleted', true,
     'archived', false,
-    'refunded_count', v_refunded_count
+    'refunded_count', v_refunded_count,
+    'refunded_amount_per_player', case when v_refunded_count > 0 then v_fee else 0 end,
+    'total_refunded_amount', v_fee * v_refunded_count
   );
 end;
 $$;

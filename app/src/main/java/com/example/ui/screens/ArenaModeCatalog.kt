@@ -88,6 +88,7 @@ data class ArenaModePair(
 
 object ArenaModeCatalog {
   const val ALL_MATCHES_BANNER_KEY = "all_matches"
+  const val FREE_MATCH_BANNER_KEY = "free_match"
 
   val survival = ArenaModeSpec(
     key = "Survival",

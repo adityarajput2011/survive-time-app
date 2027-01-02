@@ -1842,142 +1842,16 @@ fun AdminAnnouncementsTabContentV2(
 
 @Composable
 fun AdminSecurityTabContentV2(
-  bannedPhones: List<BannedPhone>,
-  bannedTableAvailable: Boolean,
-  isMutating: Boolean,
-  onBanPhone: (String, String?) -> Unit,
-  onUnbanPhone: (String) -> Unit,
-  onLockAdmin: () -> Unit,
+  @Suppress("UNUSED_PARAMETER") bannedPhones: List<BannedPhone>,
+  @Suppress("UNUSED_PARAMETER") bannedTableAvailable: Boolean,
+  @Suppress("UNUSED_PARAMETER") isMutating: Boolean,
+  @Suppress("UNUSED_PARAMETER") onBanPhone: (String, String?) -> Unit,
+  @Suppress("UNUSED_PARAMETER") onUnbanPhone: (String) -> Unit,
+  @Suppress("UNUSED_PARAMETER") onLockAdmin: () -> Unit,
 ) {
-  var phoneToBan by rememberSaveable { mutableStateOf("") }
-  var reasonInput by rememberSaveable { mutableStateOf("") }
-
-  LazyColumn(
+  Box(
     modifier = Modifier
       .fillMaxSize()
       .testTag("admin_security_tab"),
-    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    // 1. Minimal Admin Guard & Session Lock Card
-    item {
-      NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            modifier = Modifier.weight(1f).padding(end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Surface(
-              shape = RoundedCornerShape(10.dp),
-              color = DeepNeonBlueFill,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Shield,
-                contentDescription = null,
-                tint = ElectricCyanNeon,
-                modifier = Modifier.padding(8.dp).size(18.dp),
-              )
-            }
-            Column {
-              Text(
-                text = "ADMIN SESSION GUARD",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = ElectricCyanNeon,
-              )
-              Text(
-                text = "Unlocked • Strict admin verification active",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-              )
-            }
-          }
-
-          OutlinedButton(
-            onClick = onLockAdmin,
-            border = BorderStroke(1.dp, ElectricCyanNeon),
-            modifier = Modifier.heightIn(min = 48.dp),
-          ) {
-            Icon(Icons.Filled.Lock, contentDescription = null, tint = ElectricCyanNeon, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Lock", color = ElectricCyanNeon)
-          }
-        }
-      }
-    }
-
-    // 2. BANNED PHONES
-    item {
-      NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = "SECURITY & BANNED PHONES",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = ElectricCyanNeon,
-          )
-          if (!bannedTableAvailable) {
-            Text(
-              text = "Table `banned_phones` is not exposed in Supabase yet; counts default to 0 until created.",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-          NeonOutlinedTextField(
-            value = phoneToBan,
-            onValueChange = { phoneToBan = it.filter(Char::isDigit).take(12) },
-            label = { Text("10-Digit Phone to Ban") },
-            leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = DangerText) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
-          )
-          NeonOutlinedTextField(
-            value = reasonInput,
-            onValueChange = { reasonInput = it },
-            label = { Text("Reason (optional)") },
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Button(
-            onClick = {
-              onBanPhone(phoneToBan, reasonInput)
-              phoneToBan = ""
-              reasonInput = ""
-            },
-            enabled = !isMutating && phoneToBan.length >= 10,
-            colors = ButtonDefaults.buttonColors(containerColor = DangerBg, contentColor = DangerText),
-            border = BorderStroke(1.dp, DangerBorder),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-          ) {
-            Text("Ban Phone")
-          }
-        }
-      }
-    }
-
-    items(bannedPhones, key = { it.id ?: it.phone }) { item ->
-      NeonGlowCard(cornerRadius = 14.dp, borderColor = DangerBorder, modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(item.phone, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-            Text(item.reason ?: "Restricted", style = MaterialTheme.typography.bodySmall, color = DangerText)
-          }
-          item.id?.let { id ->
-            TextButton(onClick = { onUnbanPhone(id) }) {
-              Text("Unban", color = ElectricCyanNeon)
-            }
-          }
-        }
-      }
-    }
-  }
+  )
 }

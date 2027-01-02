@@ -234,6 +234,10 @@ fun Tournament.isActiveLobby(): Boolean {
   return status.trim().lowercase() !in INACTIVE_TOURNAMENT_STATUSES
 }
 
+fun Tournament.isUpcomingLobby(): Boolean {
+  return status.trim().lowercase() == "upcoming"
+}
+
 fun Tournament.isFreeMatch(): Boolean {
   return entry_fee <= 0.0 || mode.contains("free", ignoreCase = true)
 }

@@ -34,10 +34,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Payments
@@ -222,12 +222,13 @@ fun WithdrawWinningsModal(
               )
               WithdrawMethodCard(
                 label = "Redeem",
-                icon = Icons.Filled.ConfirmationNumber,
+                icon = Icons.Filled.CardGiftcard,
                 selected = method == WithdrawMethod.REDEEM,
                 accentColor = AmberAccent,
                 selectedFill = AmberContainer.copy(alpha = 0.85f),
                 glowColor = AmberAccent.copy(alpha = 0.38f),
                 onClick = { if (!isSubmitting) onSelectMethod(WithdrawMethod.REDEEM) },
+                darkIconBadge = true,
                 modifier = Modifier
                   .weight(1f)
                   .testTag("withdraw_method_redeem"),
@@ -409,6 +410,7 @@ private fun WithdrawMethodCard(
   glowColor: Color,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  darkIconBadge: Boolean = false,
 ) {
   Surface(
     onClick = onClick,
@@ -425,7 +427,7 @@ private fun WithdrawMethodCard(
           Modifier.neonOuterGlow(
             glowColor = glowColor,
             cornerRadius = 10.dp,
-            spread = 3.5.dp,
+            spread = 2.5.dp,
             layers = 2,
           )
         } else {
@@ -438,12 +440,33 @@ private fun WithdrawMethodCard(
       horizontalArrangement = Arrangement.Start,
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-      Icon(
-        imageVector = icon,
-        contentDescription = label,
-        tint = if (selected) accentColor else ElectricCyanBright.copy(alpha = 0.72f),
-        modifier = Modifier.size(17.dp),
-      )
+      if (darkIconBadge) {
+        Surface(
+          shape = RoundedCornerShape(7.dp),
+          color = if (selected) GoldPodium else ElectricCyanNeon.copy(alpha = 0.85f),
+          border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) AmberAccent else ElectricCyanNeon,
+          ),
+          modifier = Modifier.size(24.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = icon,
+              contentDescription = label,
+              tint = PureBlack,
+              modifier = Modifier.size(15.dp),
+            )
+          }
+        }
+      } else {
+        Icon(
+          imageVector = icon,
+          contentDescription = label,
+          tint = if (selected) accentColor else ElectricCyanBright.copy(alpha = 0.72f),
+          modifier = Modifier.size(17.dp),
+        )
+      }
       Spacer(modifier = Modifier.size(8.dp))
       Text(
         text = label,

@@ -9,6 +9,7 @@ import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.data.model.isActiveLobby
 import com.example.data.model.isFreeMatch
+import com.example.data.model.isUpcomingLobby
 import com.example.data.remote.RealtimeEvent
 import com.example.data.repository.RepoResult
 import com.example.data.repository.TournamentRepository
@@ -106,12 +107,12 @@ class MatchesViewModel(
     modeFilter: String?,
   ): ComputedLobbyCounts {
     val activeUnjoined = tournaments.filter {
-      it.isActiveLobby() && it.resolvedId() !in hiddenOrJoinedIds
+      it.isUpcomingLobby() && it.resolvedId() !in hiddenOrJoinedIds
     }
     return if (modeFilter == null) {
       hasLoadedUnfilteredFeed = true
       cachedAllActiveTournaments = tournaments
-        .filter { it.isActiveLobby() && it.resolvedId().isNotBlank() }
+        .filter { it.isUpcomingLobby() && it.resolvedId().isNotBlank() }
         .associateBy { it.resolvedId() }
       ComputedLobbyCounts(
         modeLobbyCounts = activeUnjoined.groupingBy { normalizeModeLabel(it.mode) }.eachCount(),
@@ -123,7 +124,7 @@ class MatchesViewModel(
       val modeCounts = current.modeLobbyCounts + (modeKey to activeUnjoined.size)
       if (hasLoadedUnfilteredFeed) {
         val cachedActiveUnjoined = cachedAllActiveTournaments.values.filter {
-          it.isActiveLobby() && it.resolvedId() !in hiddenOrJoinedIds
+          it.isUpcomingLobby() && it.resolvedId() !in hiddenOrJoinedIds
         }
         ComputedLobbyCounts(
           modeLobbyCounts = modeCounts,
@@ -295,16 +296,16 @@ class MatchesViewModel(
         }
         "INSERT", "UPDATE" -> {
           val record = event.newRecord ?: return@update current
-          val isActive = record.isActiveLobby()
+          val isUpcoming = record.isUpcomingLobby()
           val rid = record.resolvedId()
           if (rid.isNotBlank()) {
-            cachedAllActiveTournaments = if (isActive) {
+            cachedAllActiveTournaments = if (isUpcoming) {
               cachedAllActiveTournaments + (rid to record)
             } else {
               cachedAllActiveTournaments - rid
             }
           }
-          val matchesFilter = isActive && tournamentRepository.matchesModeFilter(record, activeFilter)
+          val matchesFilter = isUpcoming && tournamentRepository.matchesModeFilter(record, activeFilter)
           val exists = current.tournaments.any { it.id == record.id }
           when {
             exists && matchesFilter -> current.tournaments.map { if (it.id == record.id) record else it }

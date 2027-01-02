@@ -74,7 +74,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
-import com.example.data.model.isActiveLobby
+import com.example.data.model.isUpcomingLobby
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.SpinningRefreshIconButton
@@ -143,7 +143,7 @@ fun MatchesScreen(
       state.tournaments.filter { tournament ->
         val tidLower = tournament.resolvedId().trim().lowercase()
         val alreadyJoined = tidLower.isNotBlank() && tidLower in joinedIdsLower
-        tournament.isActiveLobby() && !alreadyJoined
+        tournament.isUpcomingLobby() && !alreadyJoined
       }
     )
   }

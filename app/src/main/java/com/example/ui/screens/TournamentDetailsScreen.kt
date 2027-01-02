@@ -797,7 +797,6 @@ fun TournamentDetailsFullScreenDialog(
                   PlayerRosterRowCard(
                     slotNumber = entry.slot_number ?: (idx + 1),
                     ign = displayIgn,
-                    ffUid = entry.free_fire_uid,
                     isCurrentUser = isCurrentUser,
                   )
                 }
@@ -1490,7 +1489,6 @@ private fun PrizeDistributionCard(
 private fun PlayerRosterRowCard(
   slotNumber: Int,
   ign: String,
-  ffUid: String?,
   isCurrentUser: Boolean,
 ) {
   Surface(
@@ -1543,23 +1541,14 @@ private fun PlayerRosterRowCard(
             )
           }
         }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = ign.uppercase(Locale.US),
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          if (!ffUid.isNullOrBlank()) {
-            Text(
-              text = "UID: $ffUid",
-              style = MaterialTheme.typography.labelSmall,
-              color = TextMuted,
-              maxLines = 1,
-            )
-          }
-        }
+        Text(
+          text = ign.uppercase(Locale.US),
+          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+          color = Color.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
       }
 
       if (isCurrentUser) {

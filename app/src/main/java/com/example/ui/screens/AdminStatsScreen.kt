@@ -2057,6 +2057,68 @@ private fun AdminBannersTabContent(
         }
       }
     }
+    item {
+      val freeMatchKey = ArenaModeCatalog.FREE_MATCH_BANNER_KEY
+      val freeMatchUrl = modeBannerUrls[freeMatchKey]?.takeIf { it.isNotBlank() }
+      val freeMatchFallback = painterResource(R.drawable.img_free_match_banner)
+      val isUploadingFree = uploadingBannerKey == freeMatchKey
+      NeonGlowCard(
+        cornerRadius = 16.dp,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("admin_banner_row_$freeMatchKey"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          AsyncImage(
+            model = freeMatchUrl ?: R.drawable.img_free_match_banner,
+            contentDescription = "Free Match Home Banner",
+            placeholder = freeMatchFallback,
+            error = freeMatchFallback,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(width = 96.dp, height = 56.dp).clip(RoundedCornerShape(10.dp)),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "HOME • FREE MATCH",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+            )
+            Text(
+              text = if (freeMatchUrl != null) "Custom banner • Live" else "Free Match card banner",
+              style = MaterialTheme.typography.bodySmall,
+              color = if (freeMatchUrl != null) VerifiedBlue else TextSecondary,
+            )
+          }
+          IconButton(
+            onClick = {
+              targetBanner = freeMatchKey to "HOME • FREE MATCH"
+              bannerPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
+            enabled = uploadingBannerKey == null,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("admin_edit_banner_$freeMatchKey"),
+          ) {
+            if (isUploadingFree) {
+              CircularProgressIndicator(color = ElectricCyanNeon, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            } else {
+              Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = "Edit Home Free Match Banner",
+                tint = ElectricCyanNeon,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+      }
+    }
     items(ArenaModeCatalog.allModes, key = { it.modeKey }) { mode ->
       val customUrl = modeBannerUrls[mode.modeKey]?.takeIf { it.isNotBlank() }
       val fallbackPainter = painterResource(mode.bannerResId)

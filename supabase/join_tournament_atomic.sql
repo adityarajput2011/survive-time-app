@@ -352,7 +352,9 @@ $$;
 revoke all on function public.join_tournament_atomic(uuid, integer) from public, anon;
 grant execute on function public.join_tournament_atomic(uuid, integer) to authenticated;
 
--- 4. Safe Read-Only Participants Roster RPC (reads from tournament_participants + profiles IGN/UID)
+-- 4. Safe Read-Only Participants Roster RPC (privacy-safe: omits player UID/phone from public roster)
+drop function if exists public.get_tournament_participants(uuid);
+
 create or replace function public.get_tournament_participants(
   p_tournament_id uuid
 )
@@ -365,8 +367,7 @@ returns table (
   rank integer,
   payout numeric,
   created_at timestamptz,
-  in_game_name text,
-  free_fire_uid text
+  in_game_name text
 )
 language sql
 stable
@@ -382,8 +383,7 @@ as $$
     tp.rank,
     tp.payout,
     tp.created_at,
-    coalesce(nullif(trim(tp.in_game_name), ''), p.in_game_name) as in_game_name,
-    coalesce(nullif(trim(tp.free_fire_uid), ''), p.free_fire_uid) as free_fire_uid
+    coalesce(nullif(trim(tp.in_game_name), ''), p.in_game_name) as in_game_name
   from public.tournament_participants tp
   left join public.profiles p on p.id = tp.user_id
   where tp.tournament_id = p_tournament_id

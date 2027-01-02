@@ -6,6 +6,7 @@ import com.example.data.model.Notice
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
 import com.example.data.model.isActiveLobby
+import com.example.data.model.isUpcomingLobby
 import com.example.data.remote.SupabaseClient
 import com.example.ui.components.sortTournamentsChronologically
 import com.squareup.moshi.Moshi
@@ -225,7 +226,7 @@ class TournamentRepository(
       val response = client.restApi.getTournaments(
         modeFilter = directModeFilter,
         orFilter = orModeFilter,
-        statusFilter = "not.in.(archived,completed,ended,finished,cancelled,canceled,draft)",
+        statusFilter = "ilike.upcoming",
         offset = offset,
         limit = PAGE_SIZE,
       )
@@ -236,7 +237,7 @@ class TournamentRepository(
         )
       }
       val rawBody = response.body().orEmpty()
-      val items = sortTournamentsChronologically(rawBody.filter { it.isActiveLobby() })
+      val items = sortTournamentsChronologically(rawBody.filter { it.isUpcomingLobby() })
       val rawTotal = client.parseContentRangeTotal(response)
       val total = when {
         offset == 0 && items.isEmpty() -> 0L
@@ -358,7 +359,10 @@ class TournamentRepository(
     if (missingUserIds.isEmpty()) return rows
 
     val profilesById = runCatching {
-      val res = client.restApi.getProfilesByIds(idInFilter = "in.(${missingUserIds.joinToString(",")})")
+      val res = client.restApi.getProfilesByIds(
+        idInFilter = "in.(${missingUserIds.joinToString(",")})",
+        select = "id,in_game_name",
+      )
       if (res.isSuccessful) {
         res.body().orEmpty().associateBy { it.id.trim().lowercase() }
       } else {
@@ -366,17 +370,13 @@ class TournamentRepository(
       }
     }.getOrDefault(emptyMap())
 
-    if (profilesById.isEmpty()) return rows
     return rows.map { row ->
       val profile = profilesById[row.resolvedUserId().lowercase()]
-      if (profile != null) {
-        row.copy(
-          in_game_name = row.in_game_name?.takeIf { it.isNotBlank() } ?: profile.in_game_name,
-          free_fire_uid = row.free_fire_uid?.takeIf { it.isNotBlank() } ?: profile.free_fire_uid,
-        )
-      } else {
-        row
-      }
+      row.copy(
+        in_game_name = row.in_game_name?.takeIf { it.isNotBlank() } ?: profile?.in_game_name,
+        free_fire_uid = null,
+        phone = null,
+      )
     }
   }
 
@@ -439,7 +439,8 @@ class TournamentRepository(
               payout = existing.payout ?: normalizedRow.payout,
               created_at = existing.created_at ?: normalizedRow.created_at,
               in_game_name = existing.in_game_name?.takeIf { it.isNotBlank() } ?: normalizedRow.in_game_name,
-              free_fire_uid = existing.free_fire_uid?.takeIf { it.isNotBlank() } ?: normalizedRow.free_fire_uid,
+              free_fire_uid = null,
+              phone = null,
             )
           }
         }
@@ -451,26 +452,36 @@ class TournamentRepository(
         } else {
           // Check legacy tournament_entries only if tournament_participants + RPC returned 0 rows
           runCatching {
-            val legacyRes = client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$cleanTournamentId")
+            val legacyRes = client.restApi.getTournamentEntries(
+              tournamentIdFilter = "eq.$cleanTournamentId",
+              select = "id,tournament_id,user_id,slot_number,kills,rank,payout,created_at,in_game_name",
+            )
             if (legacyRes.isSuccessful) legacyRes.body().orEmpty() else emptyList()
           }.getOrDefault(emptyList())
         }
-        val enriched = enrichMissingParticipantProfiles(baseRows)
+        val enriched = enrichMissingParticipantProfiles(baseRows).map {
+          it.copy(free_fire_uid = null, phone = null)
+        }
         return@executeAuthenticated RepoResult.Success(sortParticipantsBySlot(enriched))
       }
 
       if (rpcRes != null && rpcRes.isSuccessful) {
-        val enriched = enrichMissingParticipantProfiles(rpcRows)
+        val enriched = enrichMissingParticipantProfiles(rpcRows).map {
+          it.copy(free_fire_uid = null, phone = null)
+        }
         return@executeAuthenticated RepoResult.Success(sortParticipantsBySlot(enriched))
       }
 
       val tableErr = client.parseRawRpcError(tableRes, "")
       if (isMissingRelationError(tableRes.code(), "${tableErr.code} ${tableErr.message}")) {
         val fallbackResponse = client.restApi.getTournamentEntries(
-          tournamentIdFilter = "eq.$cleanTournamentId"
+          tournamentIdFilter = "eq.$cleanTournamentId",
+          select = "id,tournament_id,user_id,slot_number,kills,rank,payout,created_at,in_game_name",
         )
         if (fallbackResponse.isSuccessful) {
-          val enriched = enrichMissingParticipantProfiles(fallbackResponse.body().orEmpty())
+          val enriched = enrichMissingParticipantProfiles(fallbackResponse.body().orEmpty()).map {
+            it.copy(free_fire_uid = null, phone = null)
+          }
           return@executeAuthenticated RepoResult.Success(sortParticipantsBySlot(enriched))
         }
         return@executeAuthenticated RepoResult.Error(

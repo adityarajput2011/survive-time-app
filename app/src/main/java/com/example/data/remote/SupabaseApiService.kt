@@ -391,7 +391,7 @@ interface SupabaseRestApi {
   @GET("rest/v1/profiles")
   suspend fun getProfilesByIds(
     @Query("id") idInFilter: String,
-    @Query("select") select: String = "id,in_game_name,free_fire_uid",
+    @Query("select") select: String = "id,in_game_name",
   ): Response<List<Profile>>
 
   @GET("rest/v1/profiles")

@@ -68,8 +68,8 @@ import com.example.R
 import com.example.data.model.AppConfig
 import com.example.data.model.DEFAULT_SUPPORT_EMAIL
 import com.example.data.model.Profile
-import com.example.data.model.isActiveLobby
 import com.example.data.model.isFreeMatch
+import com.example.data.model.isUpcomingLobby
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.SpinningRefreshIconButton
@@ -135,7 +135,7 @@ fun HomeScreen(
 
   val availableTournaments = remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
     matchesState.tournaments.filter {
-      it.isActiveLobby() && it.resolvedId() !in matchesState.joinedTournamentIds
+      it.isUpcomingLobby() && it.resolvedId() !in matchesState.joinedTournamentIds
     }
   }
   val totalTournaments = if (matchesState.selectedModeFilter == null) {
@@ -543,8 +543,10 @@ fun HomeScreen(
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
             ) {
               val freeMatchFallback = painterResource(R.drawable.img_free_match_banner)
+              val customFreeMatchUrl = matchesState.modeBannerUrls[ArenaModeCatalog.FREE_MATCH_BANNER_KEY]
+                ?.takeIf { it.isNotBlank() }
               AsyncImage(
-                model = R.drawable.img_free_match_banner,
+                model = customFreeMatchUrl ?: R.drawable.img_free_match_banner,
                 contentDescription = "Free Match Banner",
                 placeholder = freeMatchFallback,
                 error = freeMatchFallback,
@@ -567,26 +569,28 @@ fun HomeScreen(
                   )
               )
 
-              Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = PureBlack.copy(alpha = 0.80f),
-                border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.65f)),
-                modifier = Modifier
-                  .align(Alignment.TopStart)
-                  .padding(14.dp),
-              ) {
-                Text(
-                  text = if (freeMatchesCount > 0) "$freeMatchesCount AVAILABLE" else "FREE TO PLAY",
-                  style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.5.sp,
-                    letterSpacing = 0.5.sp,
-                  ),
-                  color = TextSecondary,
-                  maxLines = 1,
-                  softWrap = false,
-                  modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
-                )
+              if (freeMatchesCount > 0) {
+                Surface(
+                  shape = RoundedCornerShape(999.dp),
+                  color = PureBlack.copy(alpha = 0.80f),
+                  border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.65f)),
+                  modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp),
+                ) {
+                  Text(
+                    text = "$freeMatchesCount AVAILABLE",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 11.5.sp,
+                      letterSpacing = 0.5.sp,
+                    ),
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                  )
+                }
               }
             }
 

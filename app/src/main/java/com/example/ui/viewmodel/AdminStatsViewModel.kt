@@ -20,6 +20,7 @@ import com.example.data.repository.DummyLobbyPlayer
 import com.example.data.repository.EarningsStatus
 import com.example.data.repository.RepoResult
 import com.example.data.repository.StagedPlayerResult
+import com.example.ui.components.formatCurrency
 import com.example.ui.components.sortTournamentsChronologically
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -569,21 +570,30 @@ class AdminStatsViewModel(
     tournamentId: String,
     onSuccess: () -> Unit = {},
   ) {
-    if (!_uiState.value.isAdminUnlocked) return
+    if (!_uiState.value.isAdminUnlocked || _uiState.value.isMutating) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
-      when (val res = adminStatsRepository.deleteTournament(tournamentId)) {
+      when (val res = adminStatsRepository.deleteTournamentWithSummary(tournamentId)) {
         is RepoResult.Success -> {
-          val hardDeletedWithRefund = res.data
+          val summary = res.data
+          val feedback = when {
+            !summary.hardDeleted ->
+              "Completed match removed from Admin Console & feeds. No refund issued; full snapshot kept in Match History."
+            summary.refundedCount > 0 && summary.refundPerPlayer > 0.0 -> {
+              val singleAmt = formatCurrency(summary.refundPerPlayer)
+              if (summary.refundedCount == 1) {
+                "Match deleted. Refunded $singleAmt to 1 player."
+              } else {
+                "Match deleted. Refunded $singleAmt each to ${summary.refundedCount} players."
+              }
+            }
+            else -> "Match deleted."
+          }
           _uiState.update { state ->
             state.copy(
               isMutating = false,
               tournaments = state.tournaments.filterNot { it.id == tournamentId },
-              actionMessage = if (hardDeletedWithRefund) {
-                "Match deleted and eligible entry fees refunded."
-              } else {
-                "Completed match removed from Admin Console & feeds. No refund issued; full snapshot kept in Match History."
-              },
+              actionMessage = feedback,
             )
           }
           onSuccess()

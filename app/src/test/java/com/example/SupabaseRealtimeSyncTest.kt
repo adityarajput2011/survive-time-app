@@ -34,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import com.example.data.model.isActiveLobby
+import com.example.data.model.isUpcomingLobby
 import com.example.ui.viewmodel.AdminStatsUiState
 
 @RunWith(RobolectricTestRunner::class)
@@ -241,10 +242,14 @@ class SupabaseRealtimeSyncTest {
     assertEquals(1, vm.uiState.value.tournaments.size)
     assertFalse(vm.uiState.value.isLoading)
 
-    val t1Updated = t1.copy(status = "live", title = "Match One Live")
+    val t1Updated = t1.copy(status = "upcoming", title = "Match One Updated")
     vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("UPDATE", t1Updated, "t1"))
-    assertEquals("live", vm.uiState.value.tournaments.firstOrNull()?.status)
-    assertEquals("Match One Live", vm.uiState.value.tournaments.firstOrNull()?.title)
+    assertEquals("upcoming", vm.uiState.value.tournaments.firstOrNull()?.status)
+    assertEquals("Match One Updated", vm.uiState.value.tournaments.firstOrNull()?.title)
+
+    val t1Live = t1.copy(status = "live", title = "Match One Live")
+    vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("UPDATE", t1Live, "t1"))
+    assertTrue(vm.uiState.value.tournaments.isEmpty())
 
     val notice = Notice(id = "n1", title = "Mega Bonus", message = "Free room added", active = true)
     vm.applyRealtimeEvent(RealtimeEvent.NoticeChanged("INSERT", notice, "n1"))
@@ -351,6 +356,8 @@ class SupabaseRealtimeSyncTest {
 
     assertTrue(upcoming.isActiveLobby())
     assertTrue(liveFree.isActiveLobby())
+    assertTrue(upcoming.isUpcomingLobby())
+    assertFalse(liveFree.isUpcomingLobby())
     assertFalse(completed.isActiveLobby())
     assertFalse(archived.isActiveLobby())
     assertFalse(cancelled.isActiveLobby())
@@ -384,9 +391,9 @@ class SupabaseRealtimeSyncTest {
     vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", cancelled, "t_can"))
     vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("INSERT", draft, "t_draft"))
 
-    assertEquals(2, vm.uiState.value.activeLobbyCount)
-    assertEquals(1, vm.uiState.value.activeFreeLobbyCount)
-    assertEquals(mapOf("Lone Wolf" to 1, "Survival" to 1), vm.uiState.value.modeLobbyCounts)
+    assertEquals(1, vm.uiState.value.activeLobbyCount)
+    assertEquals(0, vm.uiState.value.activeFreeLobbyCount)
+    assertEquals(mapOf("Lone Wolf" to 1), vm.uiState.value.modeLobbyCounts)
 
     // Completing and archiving remaining active matches must bring counters strictly to 0
     vm.applyRealtimeEvent(RealtimeEvent.TournamentChanged("UPDATE", upcoming.copy(status = "completed"), "t_up"))

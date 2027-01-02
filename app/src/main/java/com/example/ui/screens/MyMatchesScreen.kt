@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Key
@@ -554,7 +553,7 @@ private fun MyMatchesEmptyStateCard(
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Icon(
-        imageVector = Icons.Filled.ConfirmationNumber,
+        painter = painterResource(R.drawable.ic_nav_swords),
         contentDescription = null,
         tint = ElectricCyan,
         modifier = Modifier.size(44.dp),

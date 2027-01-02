@@ -42,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -330,216 +332,275 @@ class AdminStatsRepository(
     }
   }
 
+  data class DeleteTournamentResult(
+    val hardDeleted: Boolean,
+    val refundedCount: Int = 0,
+    val refundPerPlayer: Double = 0.0,
+  )
+
   suspend fun deleteTournament(id: String): RepoResult<Boolean> {
+    return when (val res = deleteTournamentWithSummary(id)) {
+      is RepoResult.Success -> RepoResult.Success(res.data.hardDeleted)
+      is RepoResult.Error -> res
+    }
+  }
+
+  suspend fun deleteTournamentWithSummary(id: String): RepoResult<DeleteTournamentResult> {
     val cleanId = id.trim()
     if (!TournamentRepository.isValidUuid(cleanId)) {
       return RepoResult.Error("Invalid tournament ID.")
     }
-    return authRepository.executeAuthenticated {
-      // 1. Prefer the atomic SQL RPC when deployed on Supabase (zero duplicate rows, full row locks).
-      val rpcAttempt = try {
-        client.restApi.adminDeleteTournamentWithRefund(
-          AdminDeleteTournamentRpcRequest(p_tournament_id = cleanId)
-        )
-      } catch (_: Exception) {
-        null
-      }
+    return deleteRefundMutex.withLock {
+      authRepository.executeAuthenticated {
+        // 1. Prefer the atomic SQL RPC when deployed on Supabase (advisory + unique lock table, zero duplicates).
+        val rpcAttempt = try {
+          client.restApi.adminDeleteTournamentWithRefund(
+            AdminDeleteTournamentRpcRequest(p_tournament_id = cleanId)
+          )
+        } catch (_: Exception) {
+          null
+        }
 
-      if (rpcAttempt != null) {
-        if (rpcAttempt.isSuccessful) {
-          val raw = runCatching { rpcAttempt.body()?.string() }.getOrNull().orEmpty()
-          val archived = runCatching {
-            if (raw.isBlank()) false else JSONObject(raw).optBoolean("archived", false)
-          }.getOrDefault(false)
-          return@executeAuthenticated RepoResult.Success(!archived)
-        }
-        val parsed = client.parseRawRpcError(rpcAttempt, "")
-        val rpcMissing = rpcAttempt.code() == 404 ||
-          parsed.code.equals("PGRST202", ignoreCase = true) ||
-          parsed.message.contains("could not find the function", ignoreCase = true)
-        if (!rpcMissing) {
-          return@executeAuthenticated RepoResult.Error(
-            message = parsed.message.ifBlank { "Failed to delete tournament." },
-            isUnauthorized = rpcAttempt.code() == 401,
-          )
-        }
-      }
-
-      // 2. Fallback REST flow when admin_delete_tournament_with_refund RPC is not yet installed.
-      val tRes = try {
-        client.restApi.getTournamentById(idFilter = "eq.$cleanId")
-      } catch (e: Exception) {
-        return@executeAuthenticated RepoResult.Error(
-          message = e.message ?: "Failed to load tournament details before delete.",
-        )
-      }
-      if (!tRes.isSuccessful) {
-        return@executeAuthenticated RepoResult.Error(
-          message = client.parseErrorMessage(tRes, "Failed to load tournament details before delete."),
-          isUnauthorized = tRes.code() == 401,
-        )
-      }
-      val tournament = tRes.body()?.firstOrNull()
-        ?: return@executeAuthenticated RepoResult.Error("Tournament not found.")
-
-      val status = tournament.status.trim().lowercase(Locale.US)
-      if (status == "completed" || status == "finished" || status == "ended") {
-        // Soft-delete (archive) completed matches so Postgres ON DELETE CASCADE does not wipe
-        // tournament_participants — every joined player keeps a full snapshot in Match History
-        // with zero refunds issued.
-        val archiveRes = try {
-          client.restApi.updateTournament(
-            idFilter = "eq.$cleanId",
-            body = TournamentUpdateRequest(status = "archived"),
-          )
-        } catch (e: Exception) {
-          return@executeAuthenticated RepoResult.Error(
-            message = "Failed to remove completed match from active console: ${e.message ?: "network error"}",
-          )
-        }
-        if (!archiveRes.isSuccessful) {
-          return@executeAuthenticated RepoResult.Error(
-            message = client.parseErrorMessage(
-              archiveRes,
-              "Failed to archive completed match (check tournaments.status constraints).",
-            ),
-            isUnauthorized = archiveRes.code() == 401,
-          )
-        }
-        return@executeAuthenticated RepoResult.Success(false)
-      }
-
-      val entryFee = tournament.entry_fee
-      if ((status == "upcoming" || status == "live") && entryFee > 0.0) {
-        val participantsRes = try {
-          client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$cleanId")
-        } catch (e: Exception) {
-          return@executeAuthenticated RepoResult.Error(
-            message = e.message ?: "Failed to load tournament participants for refund.",
-          )
-        }
-        val entries = if (participantsRes.isSuccessful) {
-          participantsRes.body().orEmpty()
-        } else {
-          val pErr = client.parseErrorMessage(participantsRes, "Failed to load participants.")
-          val missingTable = participantsRes.code() == 404 ||
-            pErr.contains("does not exist", ignoreCase = true) ||
-            pErr.contains("schema cache", ignoreCase = true)
-          if (!missingTable) {
-            return@executeAuthenticated RepoResult.Error(
-              message = pErr,
-              isUnauthorized = participantsRes.code() == 401,
+        if (rpcAttempt != null) {
+          if (rpcAttempt.isSuccessful) {
+            val raw = runCatching { rpcAttempt.body()?.string() }.getOrNull().orEmpty()
+            val json = runCatching { if (raw.isBlank()) null else JSONObject(raw) }.getOrNull()
+            val archived = json?.optBoolean("archived", false) ?: false
+            val refundedCount = json?.optInt("refunded_count", 0) ?: 0
+            val refundPerPlayer = json?.optDouble("refunded_amount_per_player", 0.0)
+              ?.takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+            return@executeAuthenticated RepoResult.Success(
+              DeleteTournamentResult(
+                hardDeleted = !archived,
+                refundedCount = refundedCount,
+                refundPerPlayer = refundPerPlayer,
+              )
             )
           }
-          val legacy = try {
-            client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$cleanId")
+          val parsed = client.parseRawRpcError(rpcAttempt, "")
+          val rpcMissing = rpcAttempt.code() == 404 ||
+            parsed.code.equals("PGRST202", ignoreCase = true) ||
+            parsed.message.contains("could not find the function", ignoreCase = true)
+          if (!rpcMissing) {
+            return@executeAuthenticated RepoResult.Error(
+              message = parsed.message.ifBlank { "Failed to delete tournament." },
+              isUnauthorized = rpcAttempt.code() == 401,
+            )
+          }
+        }
+
+        // 2. Fallback REST flow when admin_delete_tournament_with_refund RPC is not yet installed.
+        val tRes = try {
+          client.restApi.getTournamentById(idFilter = "eq.$cleanId")
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = e.message ?: "Failed to load tournament details before delete.",
+          )
+        }
+        if (!tRes.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = client.parseErrorMessage(tRes, "Failed to load tournament details before delete."),
+            isUnauthorized = tRes.code() == 401,
+          )
+        }
+        val tournament = tRes.body()?.firstOrNull()
+          ?: return@executeAuthenticated RepoResult.Error("Tournament not found.")
+
+        val status = tournament.status.trim().lowercase(Locale.US)
+        if (status == "completed" || status == "finished" || status == "ended") {
+          // Soft-delete (archive) completed matches so Postgres ON DELETE CASCADE does not wipe
+          // tournament_participants — every joined player keeps a full snapshot in Match History
+          // with zero refunds issued.
+          val archiveRes = try {
+            client.restApi.updateTournament(
+              idFilter = "eq.$cleanId",
+              body = TournamentUpdateRequest(status = "archived"),
+            )
           } catch (e: Exception) {
             return@executeAuthenticated RepoResult.Error(
-              message = e.message ?: "Failed to load tournament entries for refund.",
+              message = "Failed to remove completed match from active console: ${e.message ?: "network error"}",
             )
           }
-          if (!legacy.isSuccessful) {
+          if (!archiveRes.isSuccessful) {
             return@executeAuthenticated RepoResult.Error(
-              message = client.parseErrorMessage(legacy, "Failed to load tournament entries for refund."),
-              isUnauthorized = legacy.code() == 401,
+              message = client.parseErrorMessage(
+                archiveRes,
+                "Failed to archive completed match (check tournaments.status constraints).",
+              ),
+              isUnauthorized = archiveRes.code() == 401,
             )
           }
-          legacy.body().orEmpty()
+          return@executeAuthenticated RepoResult.Success(DeleteTournamentResult(hardDeleted = false))
         }
 
-        val modeUpper = normalizeModeLabel(tournament.mode)
-          .uppercase(Locale.US)
-          .ifBlank { tournament.title.trim().uppercase(Locale.US) }
-          .ifBlank { "MATCH" }
-        val refundTitle = "Match refund: $modeUpper"
-        val refundTimestamp = tournament.effectiveStartRaw?.trim()?.takeIf { it.isNotEmpty() }
-          ?: tournament.created_at?.trim()?.takeIf { it.isNotEmpty() }
-        val refundAmountInt = entryFee.roundToInt()
-
-        val distinctUids = entries
-          .mapNotNull { it.resolvedUserId().trim().takeIf { uid -> TournamentRepository.isValidUuid(uid) } }
-          .distinct()
-
-        for (uid in distinctUids) {
-          // Idempotency guard: if this player already has a refund row for this tournament, skip.
-          val existingTxRes = runCatching {
-            client.restApi.getWalletTransactionsForTournament(
-              userIdFilter = "eq.$uid",
-              tournamentIdFilter = "eq.$cleanId",
+        val entryFee = tournament.entry_fee.coerceAtLeast(0.0)
+        var refundedCount = 0
+        if ((status == "upcoming" || status == "live") && entryFee > 0.0) {
+          val participantsRes = try {
+            client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$cleanId")
+          } catch (e: Exception) {
+            return@executeAuthenticated RepoResult.Error(
+              message = e.message ?: "Failed to load tournament participants for refund.",
             )
-          }.getOrNull()
-          val alreadyRefunded = existingTxRes?.isSuccessful == true &&
-            existingTxRes.body().orEmpty().any { tx ->
-              tx.type.equals("refund", ignoreCase = true)
+          }
+          val entries = if (participantsRes.isSuccessful) {
+            participantsRes.body().orEmpty()
+          } else {
+            val pErr = client.parseErrorMessage(participantsRes, "Failed to load participants.")
+            val missingTable = participantsRes.code() == 404 ||
+              pErr.contains("does not exist", ignoreCase = true) ||
+              pErr.contains("schema cache", ignoreCase = true)
+            if (!missingTable) {
+              return@executeAuthenticated RepoResult.Error(
+                message = pErr,
+                isUnauthorized = participantsRes.code() == 401,
+              )
             }
-          if (alreadyRefunded) {
-            continue
-          }
-
-          val adjustRes = try {
-            client.restApi.adminAdjustPlayerWallet(
-              AdminAdjustWalletRpcRequest(
-                p_user_id = uid,
-                p_direction = "credit",
-                p_amount = entryFee,
-                p_count_as_winnings = false,
-                p_reason = refundTitle,
-              )
-            )
-          } catch (e: Exception) {
-            return@executeAuthenticated RepoResult.Error(
-              message = "Refund failed before delete for player $uid: ${e.message ?: "network error"}",
-            )
-          }
-          if (!adjustRes.isSuccessful) {
-            return@executeAuthenticated RepoResult.Error(
-              message = "Refund failed before delete for player $uid: ${client.parseErrorMessage(adjustRes, "wallet adjustment failed")}",
-              isUnauthorized = adjustRes.code() == 401,
-            )
-          }
-
-          if (refundAmountInt > 0) {
-            val txRes = try {
-              client.restApi.createWalletTransaction(
-                WalletTransactionInsertRequest(
-                  user_id = uid,
-                  tournament_id = cleanId,
-                  type = "refund",
-                  status = "completed",
-                  amount = refundAmountInt,
-                  utr_ref = refundTitle,
-                  created_at = refundTimestamp,
-                )
-              )
+            val legacy = try {
+              client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$cleanId")
             } catch (e: Exception) {
               return@executeAuthenticated RepoResult.Error(
-                message = "Refund transaction log failed before delete for player $uid: ${e.message ?: "network error"}",
+                message = e.message ?: "Failed to load tournament entries for refund.",
               )
             }
-            if (!txRes.isSuccessful) {
+            if (!legacy.isSuccessful) {
               return@executeAuthenticated RepoResult.Error(
-                message = "Refund transaction log failed before delete for player $uid: ${client.parseErrorMessage(txRes, "wallet transaction failed")}",
-                isUnauthorized = txRes.code() == 401,
+                message = client.parseErrorMessage(legacy, "Failed to load tournament entries for refund."),
+                isUnauthorized = legacy.code() == 401,
               )
+            }
+            legacy.body().orEmpty()
+          }
+
+          val modeUpper = normalizeModeLabel(tournament.mode)
+            .uppercase(Locale.US)
+            .ifBlank { tournament.title.trim().uppercase(Locale.US) }
+            .ifBlank { "MATCH" }
+          val refundTitle = "Match refund: $modeUpper"
+          val refundLockTag = "[tid:$cleanId]"
+          val refundTimestamp = tournament.effectiveStartRaw?.trim()?.takeIf { it.isNotEmpty() }
+            ?: tournament.created_at?.trim()?.takeIf { it.isNotEmpty() }
+          val refundAmountInt = entryFee.roundToInt()
+
+          val distinctUids = entries
+            .mapNotNull { it.resolvedUserId().trim().takeIf { uid -> TournamentRepository.isValidUuid(uid) } }
+            .distinct()
+
+          for (uid in distinctUids) {
+            val lockKey = "$cleanId:$uid"
+            // Check existing wallet_transactions refund row.
+            val existingTxRes = runCatching {
+              client.restApi.getWalletTransactionsForTournament(
+                userIdFilter = "eq.$uid",
+                tournamentIdFilter = "eq.$cleanId",
+              )
+            }.getOrNull()
+            val alreadyInTx = existingTxRes?.isSuccessful == true &&
+              existingTxRes.body().orEmpty().any { tx ->
+                tx.type.equals("refund", ignoreCase = true)
+              }
+            if (alreadyInTx) {
+              refundedTournamentPlayerKeys.add(lockKey)
+              continue
+            }
+
+            // Check existing wallet_ledger credit containing [tid:<matchId>] to guard against partial-retry double credit.
+            val existingLedgerRes = runCatching {
+              client.restApi.getWalletLedger(userIdFilter = "eq.$uid", limit = 100)
+            }.getOrNull()
+            val alreadyInLedger = existingLedgerRes?.isSuccessful == true &&
+              existingLedgerRes.body().orEmpty().any { ledger ->
+                ledger.direction.equals("credit", ignoreCase = true) &&
+                  (ledger.reason?.contains(refundLockTag, ignoreCase = true) == true)
+              }
+            if (alreadyInLedger) {
+              refundedTournamentPlayerKeys.add(lockKey)
+              continue
+            }
+
+            // Only credit the player's wallet ONCE per (tournament_id, player_id).
+            val alreadyCreditedLocally = lockKey in refundedTournamentPlayerKeys
+            if (!alreadyCreditedLocally) {
+              val adjustRes = try {
+                client.restApi.adminAdjustPlayerWallet(
+                  AdminAdjustWalletRpcRequest(
+                    p_user_id = uid,
+                    p_direction = "credit",
+                    p_amount = entryFee,
+                    p_count_as_winnings = false,
+                    p_reason = "$refundTitle $refundLockTag",
+                  )
+                )
+              } catch (e: Exception) {
+                return@executeAuthenticated RepoResult.Error(
+                  message = "Refund failed before delete for player $uid: ${e.message ?: "network error"}",
+                )
+              }
+              if (!adjustRes.isSuccessful) {
+                return@executeAuthenticated RepoResult.Error(
+                  message = "Refund failed before delete for player $uid: ${client.parseErrorMessage(adjustRes, "wallet adjustment failed")}",
+                  isUnauthorized = adjustRes.code() == 401,
+                )
+              }
+              refundedTournamentPlayerKeys.add(lockKey)
+              refundedCount += 1
+            }
+
+            if (refundAmountInt > 0) {
+              val txRes = try {
+                client.restApi.createWalletTransaction(
+                  WalletTransactionInsertRequest(
+                    user_id = uid,
+                    tournament_id = cleanId,
+                    type = "refund",
+                    status = "completed",
+                    amount = refundAmountInt,
+                    utr_ref = refundTitle,
+                    created_at = refundTimestamp,
+                  )
+                )
+              } catch (e: Exception) {
+                return@executeAuthenticated RepoResult.Error(
+                  message = "Refund transaction log failed before delete for player $uid: ${e.message ?: "network error"}",
+                )
+              }
+              if (!txRes.isSuccessful) {
+                val txErr = client.parseErrorMessage(txRes, "wallet transaction failed")
+                val isDuplicateConflict = txRes.code() == 409 ||
+                  txErr.contains("duplicate", ignoreCase = true) ||
+                  txErr.contains("unique constraint", ignoreCase = true)
+                if (!isDuplicateConflict) {
+                  return@executeAuthenticated RepoResult.Error(
+                    message = "Refund transaction log failed before delete for player $uid: $txErr",
+                    isUnauthorized = txRes.code() == 401,
+                  )
+                }
+              }
             }
           }
         }
-      }
 
-      val response = try {
-        client.restApi.deleteTournament(idFilter = "eq.$cleanId")
-      } catch (e: Exception) {
-        return@executeAuthenticated RepoResult.Error(
-          message = e.message ?: "Failed to delete tournament.",
+        val response = try {
+          client.restApi.deleteTournament(idFilter = "eq.$cleanId")
+        } catch (e: Exception) {
+          return@executeAuthenticated RepoResult.Error(
+            message = e.message ?: "Failed to delete tournament.",
+          )
+        }
+        if (!response.isSuccessful) {
+          return@executeAuthenticated RepoResult.Error(
+            message = client.parseErrorMessage(response, "Failed to delete tournament."),
+            isUnauthorized = response.code() == 401,
+          )
+        }
+        RepoResult.Success(
+          DeleteTournamentResult(
+            hardDeleted = true,
+            refundedCount = refundedCount,
+            refundPerPlayer = if (refundedCount > 0) entryFee else 0.0,
+          )
         )
       }
-      if (!response.isSuccessful) {
-        return@executeAuthenticated RepoResult.Error(
-          message = client.parseErrorMessage(response, "Failed to delete tournament."),
-          isUnauthorized = response.code() == 401,
-        )
-      }
-      RepoResult.Success(true)
     }
   }
 
@@ -1514,6 +1575,9 @@ class AdminStatsRepository(
     }
   }
 }
+
+private val deleteRefundMutex = Mutex()
+private val refundedTournamentPlayerKeys = mutableSetOf<String>()
 
 private const val MAX_BANNER_BYTES = 5 * 1024 * 1024
 private val ALLOWED_BANNER_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")
