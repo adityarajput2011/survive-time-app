@@ -310,6 +310,16 @@ fun TournamentDetailsFullScreenDialog(
     )
   }
   val userEntry = detailsState.currentUserParticipant
+  val userEntryDisplaySlot = remember(userEntry, detailsState.mergedParticipants) {
+    userEntry?.let { entry ->
+      entry.slot_number ?: (
+        detailsState.mergedParticipants.indexOfFirst {
+          (it.id.isNotBlank() && it.id == entry.id) ||
+            it.resolvedUserId().trim().lowercase() == entry.resolvedUserId().trim().lowercase()
+        }.takeIf { it >= 0 }?.plus(1) ?: 1
+        )
+    }
+  }
   val filledSlots = detailsState.joinedCount
   val isFull = detailsState.isFull
   val statusUpper = tournament.status.trim().uppercase(Locale.US).ifBlank { "UPCOMING" }
@@ -600,7 +610,7 @@ fun TournamentDetailsFullScreenDialog(
                         .testTag("details_credentials_slot_badge"),
                     ) {
                       Text(
-                        text = "SLOT #${userEntry.slot_number ?: 1}",
+                        text = "SLOT #${userEntryDisplaySlot ?: 1}",
                         style = MaterialTheme.typography.labelSmall.copy(
                           fontWeight = FontWeight.Bold,
                           fontSize = 11.sp,
@@ -902,7 +912,7 @@ fun TournamentDetailsFullScreenDialog(
               val isCheckingLiveSlots = detailsState.isSyncingInitialSlots
               val canJoin = !isEnrolled && !isCheckingLiveSlots && !isFull && !isClosed
               val ctaLabel = when {
-                isEnrolled -> formatJoinedConfirmedLabel(userEntry?.slot_number)
+                isEnrolled -> formatJoinedConfirmedLabel(userEntryDisplaySlot)
                 isCheckingLiveSlots -> "SYNCING SLOTS..."
                 isClosed -> "Tournament ${statusUpper.lowercase(Locale.US).replaceFirstChar { it.uppercase() }}"
                 isFull -> "SLOT FULL"

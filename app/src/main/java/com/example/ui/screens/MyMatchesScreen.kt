@@ -38,12 +38,14 @@ import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +86,8 @@ import com.example.ui.theme.ActionBlueEnd
 import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
+import com.example.ui.theme.CoralCredential
+import com.example.ui.theme.DangerText
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
@@ -177,10 +181,6 @@ fun MyMatchesScreen(
   onOpenNotifications: () -> Unit = {},
 ) {
   var selectedTab by rememberSaveable { mutableStateOf(MyMatchStatusTab.UPCOMING) }
-
-  LaunchedEffect(Unit) {
-    onRefresh()
-  }
 
   val tournamentsById = remember(matchesState.joinedTournamentsById) {
     matchesState.joinedTournamentsById
@@ -382,12 +382,73 @@ fun MyMatchesScreen(
         }
       }
 
-      if (displayedMatches.isEmpty()) {
+      val syncError = matchesState.myMatchesError
+      if (!syncError.isNullOrBlank()) {
         item {
-          MyMatchesEmptyStateCard(
-            selectedTab = selectedTab,
-            onBrowseTournaments = onBrowseTournaments,
-          )
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = CoralCredential.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, CoralCredential.copy(alpha = 0.72f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("my_matches_sync_error_banner"),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "MATCH SYNC ERROR",
+                style = MaterialTheme.typography.labelLarge.copy(
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.6.sp,
+                ),
+                color = DangerText,
+              )
+              Text(
+                text = syncError,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary,
+              )
+              TextButton(
+                onClick = onRefresh,
+                modifier = Modifier.align(Alignment.End),
+              ) {
+                Text(
+                  text = "RETRY SYNC",
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = ElectricSkyCyan,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      if (displayedMatches.isEmpty()) {
+        if (matchesState.isLoadingUserEntries && syncError.isNullOrBlank()) {
+          item {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 40.dp)
+                .testTag("my_matches_loading_indicator"),
+              contentAlignment = Alignment.Center,
+            ) {
+              CircularProgressIndicator(
+                color = ElectricSkyCyan,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(32.dp),
+              )
+            }
+          }
+        } else {
+          item {
+            MyMatchesEmptyStateCard(
+              selectedTab = selectedTab,
+              onBrowseTournaments = onBrowseTournaments,
+            )
+          }
         }
       } else {
         items(items = displayedMatches, key = { it.entry.id }) { item ->
@@ -763,7 +824,7 @@ private fun CompletedMatchHistoryCard(
             .testTag("my_match_slot_badge_${entry.id}"),
         ) {
           Text(
-            text = "Slot #${entry.slot_number ?: "-"}",
+            text = "Slot #${entry.slot_number ?: 1}",
             style = MaterialTheme.typography.labelSmall.copy(
               fontWeight = FontWeight.Bold,
               fontSize = 11.sp,
@@ -1058,7 +1119,7 @@ private fun MyMatchEntryCard(
             .testTag("my_match_slot_badge_${entry.id}"),
         ) {
           Text(
-            text = "SLOT #${entry.slot_number ?: "-"}",
+            text = "SLOT #${entry.slot_number ?: 1}",
             style = MaterialTheme.typography.labelMedium.copy(
               fontWeight = FontWeight.Bold,
               fontSize = 11.5.sp,

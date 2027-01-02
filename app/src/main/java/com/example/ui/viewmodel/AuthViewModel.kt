@@ -453,30 +453,6 @@ class AuthViewModel(
     }
   }
 
-  fun applyOptimisticBalanceAfterJoin(remainingBalance: Double) {
-    val safeRemaining = remainingBalance.coerceAtLeast(0.0)
-    _uiState.update { current ->
-      val prof = current.profile ?: return@update current
-      val deducted = (prof.wallet_balance - safeRemaining).coerceAtLeast(0.0)
-      val curDeposit = prof.deposit_balance
-      val curWinning = prof.winning_balance
-      val (nextDeposit, nextWinning) = if (curDeposit != null && curWinning != null) {
-        val fromDeposit = minOf(curDeposit.coerceAtLeast(0.0), deducted)
-        val fromWinning = (deducted - fromDeposit).coerceAtLeast(0.0)
-        (curDeposit - fromDeposit).coerceAtLeast(0.0) to (curWinning - fromWinning).coerceAtLeast(0.0)
-      } else {
-        curDeposit to curWinning
-      }
-      current.copy(
-        profile = prof.copy(
-          wallet_balance = safeRemaining,
-          deposit_balance = nextDeposit,
-          winning_balance = nextWinning,
-        )
-      )
-    }
-  }
-
   /**
    * Applies an authoritative Supabase Realtime profile payload for the signed-in user,
    * never mutating balances from local client calculations.

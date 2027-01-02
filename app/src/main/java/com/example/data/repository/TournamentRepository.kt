@@ -45,20 +45,22 @@ class TournamentRepository(
       return UUID_REGEX.matches(clean)
     }
 
+    fun normalizeUuid(value: String?): String = value?.trim()?.lowercase().orEmpty()
+
     fun resolveValidTournamentId(tournament: Tournament?, fallbackId: String? = null): String? {
       val candidates = listOfNotNull(
         tournament?.id,
         tournament?.tournament_id,
         fallbackId,
-      ).map { it.trim() }.filter { it.isNotEmpty() }
+      ).map { normalizeUuid(it) }.filter { it.isNotEmpty() }
       return candidates.firstOrNull { isValidUuid(it) }
     }
 
     fun findSlotCount(map: Map<String, Long>, tournamentId: String): Long? {
-      val cleanId = tournamentId.trim()
+      val cleanId = normalizeUuid(tournamentId)
       if (cleanId.isEmpty()) return null
       return map[cleanId]
-        ?: map.entries.firstOrNull { it.key.trim().equals(cleanId, ignoreCase = true) }?.value
+        ?: map.entries.firstOrNull { normalizeUuid(it.key) == cleanId }?.value
     }
 
     fun countUniqueParticipantsByTournament(rows: List<TournamentEntry>): Map<String, Long> {
@@ -345,7 +347,7 @@ class TournamentRepository(
 
   suspend fun fetchUserEntries(userId: String, profileId: String? = null): RepoResult<List<TournamentEntry>> {
     val candidateIds = listOfNotNull(userId, profileId)
-      .map { it.trim() }
+      .map { normalizeUuid(it) }
       .filter { isValidUuid(it) }
       .distinct()
     if (candidateIds.isEmpty()) {
@@ -388,13 +390,13 @@ class TournamentRepository(
       }
 
       if (primaryRes.isSuccessful) {
-        val rows = primaryRes.body().orEmpty().map { row ->
-          val resolvedUid = row.resolvedUserId().ifBlank { candidateIds.first() }
-          val cleanTid = row.tournament_id.trim()
+        val rows = primaryRes.body().orEmpty().mapIndexed { index, row ->
+          val resolvedUid = normalizeUuid(row.resolvedUserId()).ifBlank { candidateIds.first() }
+          val cleanTid = normalizeUuid(row.tournament_id)
           row.copy(
             tournament_id = cleanTid,
             user_id = resolvedUid,
-            id = row.id.ifBlank { "${cleanTid}_${resolvedUid}_${row.slot_number ?: 0}" },
+            id = row.id.trim().ifBlank { "${cleanTid}_${resolvedUid}_${row.slot_number ?: (index + 1)}" },
           )
         }
         runCatching {
@@ -442,7 +444,7 @@ class TournamentRepository(
   suspend fun fetchParticipantsViaRpcForIds(
     tournamentIds: List<String>,
   ): RepoResult<Map<String, List<TournamentEntry>>> {
-    val cleanIds = tournamentIds.map { it.trim() }.filter { isValidUuid(it) }.distinctBy { it.lowercase() }
+    val cleanIds = tournamentIds.map { normalizeUuid(it) }.filter { isValidUuid(it) }.distinct()
     if (cleanIds.isEmpty()) return RepoResult.Success(emptyMap())
     return authRepository.executeAuthenticated {
       val resultMap = linkedMapOf<String, List<TournamentEntry>>()
@@ -465,11 +467,13 @@ class TournamentRepository(
           val (tid, res) = job.await()
           if (res != null && res.isSuccessful) {
             anySucceeded = true
-            val normalizedRows = res.body().orEmpty().map { row ->
-              val resolvedUid = row.resolvedUserId()
+            val normalizedRows = res.body().orEmpty().mapIndexed { index, row ->
+              val resolvedUid = normalizeUuid(row.resolvedUserId())
+              val resolvedTid = normalizeUuid(row.tournament_id).ifBlank { tid }
               row.copy(
-                tournament_id = row.tournament_id.trim().ifBlank { tid },
-                id = row.id.ifBlank { "${tid}_${resolvedUid}_${row.slot_number ?: 0}" },
+                tournament_id = resolvedTid,
+                user_id = resolvedUid.ifBlank { row.user_id.trim().lowercase() },
+                id = row.id.trim().ifBlank { "${resolvedTid}_${resolvedUid}_${row.slot_number ?: (index + 1)}" },
               )
             }
             resultMap[tid] = normalizedRows
@@ -536,7 +540,7 @@ class TournamentRepository(
   }
 
   suspend fun fetchTournamentEntries(tournamentId: String): RepoResult<List<TournamentEntry>> {
-    val cleanTournamentId = tournamentId.trim()
+    val cleanTournamentId = normalizeUuid(tournamentId)
     if (!isValidUuid(cleanTournamentId)) {
       return RepoResult.Error("Invalid tournament ID.")
     }
@@ -546,7 +550,7 @@ class TournamentRepository(
           var primary = client.restApi.getTournamentParticipantsTable(
             tournamentIdFilter = "eq.$cleanTournamentId",
             select = PARTICIPANT_SELECT_SAFE,
-            order = "slot_number.asc",
+            order = "slot_number.asc.nullslast",
           )
           if (!primary.isSuccessful) {
             val err = client.parseRawRpcError(primary, "")
@@ -557,7 +561,7 @@ class TournamentRepository(
               primary = client.restApi.getTournamentParticipantsTable(
                 tournamentIdFilter = "eq.$cleanTournamentId",
                 select = PARTICIPANT_SELECT_MINIMAL,
-                order = "slot_number.asc",
+                order = "slot_number.asc.nullslast",
               )
             }
           }
@@ -570,7 +574,7 @@ class TournamentRepository(
               primary = client.restApi.getTournamentParticipantsTable(
                 tournamentIdFilter = "eq.$cleanTournamentId",
                 select = PARTICIPANT_SELECT_CORE,
-                order = "slot_number.asc",
+                order = "slot_number.asc.nullslast",
               )
             }
           }
@@ -605,11 +609,13 @@ class TournamentRepository(
         }
       }
       val rpcRows = if (rpcRes != null && rpcRes.isSuccessful) {
-        rpcRes.body().orEmpty().map { row ->
-          val resolvedUid = row.resolvedUserId()
+        rpcRes.body().orEmpty().mapIndexed { index, row ->
+          val resolvedUid = normalizeUuid(row.resolvedUserId())
+          val resolvedTid = normalizeUuid(row.tournament_id).ifBlank { cleanTournamentId }
           row.copy(
-            tournament_id = row.tournament_id.trim().ifBlank { cleanTournamentId },
-            id = row.id.ifBlank { "${cleanTournamentId}_${resolvedUid}_${row.slot_number ?: 0}" },
+            tournament_id = resolvedTid,
+            user_id = resolvedUid.ifBlank { normalizeUuid(row.user_id) },
+            id = row.id.trim().ifBlank { "${resolvedTid}_${resolvedUid}_${row.slot_number ?: (index + 1)}" },
           )
         }
       } else {
@@ -623,22 +629,27 @@ class TournamentRepository(
       }
 
       if (tableRes.isSuccessful) {
-        val tableRows = tableRes.body().orEmpty().map { row ->
-          val resolvedUid = row.resolvedUserId()
+        val tableRows = tableRes.body().orEmpty().mapIndexed { index, row ->
+          val resolvedUid = normalizeUuid(row.resolvedUserId())
+          val resolvedTid = normalizeUuid(row.tournament_id).ifBlank { cleanTournamentId }
           row.copy(
-            tournament_id = row.tournament_id.ifBlank { cleanTournamentId },
-            id = row.id.ifBlank { "${cleanTournamentId}_${resolvedUid}_${row.slot_number ?: 0}" },
+            tournament_id = resolvedTid,
+            user_id = resolvedUid.ifBlank { normalizeUuid(row.user_id) },
+            id = row.id.trim().ifBlank { "${resolvedTid}_${resolvedUid}_${row.slot_number ?: (index + 1)}" },
           )
         }
         val combinedMap = linkedMapOf<String, TournamentEntry>()
         fun mergeIntoMap(row: TournamentEntry) {
+          val resolvedUid = normalizeUuid(row.resolvedUserId())
+          val resolvedTid = normalizeUuid(row.tournament_id).ifBlank { cleanTournamentId }
           val normalizedRow = row.copy(
-            tournament_id = row.tournament_id.ifBlank { cleanTournamentId },
-            id = row.id.ifBlank { "${cleanTournamentId}_${row.resolvedUserId()}_${row.slot_number ?: combinedMap.size}" },
+            tournament_id = resolvedTid,
+            user_id = resolvedUid.ifBlank { normalizeUuid(row.user_id) },
+            id = row.id.trim().ifBlank { "${resolvedTid}_${resolvedUid}_${row.slot_number ?: (combinedMap.size + 1)}" },
           )
-          val key = normalizedRow.resolvedUserId().takeIf { it.isNotBlank() }?.lowercase()
+          val key = resolvedUid.takeIf { it.isNotBlank() }
             ?: normalizedRow.id.trim().takeIf { it.isNotBlank() }?.lowercase()
-            ?: "slot_${normalizedRow.slot_number ?: combinedMap.size}"
+            ?: "slot_${normalizedRow.slot_number ?: (combinedMap.size + 1)}"
           val existing = combinedMap[key]
           combinedMap[key] = if (existing == null) {
             normalizedRow
@@ -868,21 +879,28 @@ class TournamentRepository(
     }
 
     return authRepository.executeAuthenticated {
+      val rpcName = "join_tournament_atomic"
+      var actualDesiredSlot = slotNumber
+      fun buildRpcDebug(rawFormatted: String): String {
+        val compactRaw = rawFormatted.replace("\r", " ").replace("\n", " ; ").trim()
+        return "rpc=$rpcName | args={p_tournament_id=$cleanTournamentId, p_desired_slot=$actualDesiredSlot} | raw=$compactRaw"
+      }
+
       runCatching {
         android.util.Log.d(
           "TournamentRepository",
-          "join_tournament_atomic request: tournament_id=$cleanTournamentId user_id=$cleanUserId desired_slot=$slotNumber"
+          "$rpcName request: p_tournament_id=$cleanTournamentId user_id=$cleanUserId p_desired_slot=$actualDesiredSlot"
         )
       }
       var rpcResponse = client.restApi.joinTournamentAtomic(
         JoinTournamentAtomicRpcRequest(
           p_tournament_id = cleanTournamentId,
-          p_desired_slot = slotNumber,
+          p_desired_slot = actualDesiredSlot,
         )
       )
 
       // Support RPC deployments that define only `join_tournament_atomic(p_tournament_id uuid)`
-      if (!rpcResponse.isSuccessful && slotNumber != null) {
+      if (!rpcResponse.isSuccessful && actualDesiredSlot != null) {
         val initialErr = client.parseRawRpcError(rpcResponse, "Unable to join this match.")
         val signatureMismatch = initialErr.httpStatus == 404 ||
           initialErr.code.equals("PGRST202", ignoreCase = true) ||
@@ -891,9 +909,10 @@ class TournamentRepository(
           runCatching {
             android.util.Log.w(
               "TournamentRepository",
-              "join_tournament_atomic retrying without p_desired_slot after: ${initialErr.formatted}"
+              "$rpcName retrying without p_desired_slot after: ${initialErr.formatted}"
             )
           }
+          actualDesiredSlot = null
           rpcResponse = client.restApi.joinTournamentAtomic(
             JoinTournamentAtomicRpcRequest(
               p_tournament_id = cleanTournamentId,
@@ -905,12 +924,14 @@ class TournamentRepository(
           val detailsLabel = initialErr.details?.takeIf { it.isNotBlank() && it != initialErr.message }?.let { " ($it)" }.orEmpty()
           val hintLabel = initialErr.hint?.takeIf { it.isNotBlank() }?.let { " — Hint: $it" }.orEmpty()
           val exactError = "${codeLabel}${initialErr.message}${detailsLabel}${hintLabel} (HTTP ${initialErr.httpStatus})"
+          val debugContext = buildRpcDebug(initialErr.formatted)
           runCatching {
-            android.util.Log.e("TournamentRepository", "join_tournament_atomic failed: ${initialErr.formatted}")
+            android.util.Log.e("TournamentRepository", "$rpcName failed: $debugContext")
           }
           return@executeAuthenticated RepoResult.Error(
             message = exactError,
             isUnauthorized = initialErr.httpStatus == 401,
+            debugContext = debugContext,
           )
         }
       }
@@ -921,12 +942,12 @@ class TournamentRepository(
         } catch (e: Exception) {
           val msg = "Failed to read join response: ${e.localizedMessage ?: "unexpected stream error"}"
           runCatching { android.util.Log.e("TournamentRepository", msg, e) }
-          return@executeAuthenticated RepoResult.Error(msg)
+          return@executeAuthenticated RepoResult.Error(msg, debugContext = buildRpcDebug(msg))
         }
         runCatching {
           android.util.Log.d(
             "TournamentRepository",
-            "join_tournament_atomic HTTP ${rpcResponse.code()} body=${rawBody.take(500)}"
+            "$rpcName HTTP ${rpcResponse.code()} body=${rawBody.take(500)}"
           )
         }
         val parsedResult = parseJoinTournamentRpcPayload(
@@ -934,19 +955,22 @@ class TournamentRepository(
           rawJson = rawBody,
           tournamentId = cleanTournamentId,
           userId = cleanUserId,
-          fallbackSlot = slotNumber,
+          fallbackSlot = actualDesiredSlot,
         )
         if (parsedResult is RepoResult.Error) {
+          val debugContext = buildRpcDebug(rawBody.take(500))
           runCatching {
-            android.util.Log.e("TournamentRepository", "join_tournament_atomic payload error: ${parsedResult.message}")
+            android.util.Log.e("TournamentRepository", "$rpcName payload error: $debugContext")
           }
+          return@executeAuthenticated parsedResult.copy(debugContext = debugContext)
         }
         return@executeAuthenticated parsedResult
       }
 
       val parsed = client.parseRawRpcError(rpcResponse, "Unable to join this match.")
+      val debugContext = buildRpcDebug(parsed.formatted)
       runCatching {
-        android.util.Log.e("TournamentRepository", "join_tournament_atomic failed: ${parsed.formatted}")
+        android.util.Log.e("TournamentRepository", "$rpcName failed: $debugContext")
       }
       val codeLabel = parsed.code?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
       val detailsLabel = parsed.details?.takeIf { it.isNotBlank() && it != parsed.message }?.let { " ($it)" }.orEmpty()
@@ -969,6 +993,7 @@ class TournamentRepository(
       RepoResult.Error(
         message = message,
         isUnauthorized = parsed.httpStatus == 401,
+        debugContext = debugContext,
       )
     }
   }

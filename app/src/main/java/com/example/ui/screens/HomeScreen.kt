@@ -134,8 +134,9 @@ fun HomeScreen(
   }
 
   val availableTournaments = remember(matchesState.tournaments, matchesState.joinedTournamentIds) {
+    val joinedLower = matchesState.joinedTournamentIds.map { it.trim().lowercase() }.toSet()
     matchesState.tournaments.filter {
-      it.isUpcomingLobby() && it.resolvedId() !in matchesState.joinedTournamentIds
+      it.isUpcomingLobby() && it.resolvedId().trim().lowercase() !in joinedLower
     }
   }
   val totalTournaments = if (matchesState.selectedModeFilter == null) {

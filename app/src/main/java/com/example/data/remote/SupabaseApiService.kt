@@ -176,7 +176,7 @@ interface SupabaseRestApi {
   suspend fun getTournamentParticipantsTable(
     @Query("tournament_id") tournamentIdFilter: String,
     @Query("select") select: String = "*",
-    @Query("order") order: String = "slot_number.asc",
+    @Query("order") order: String = "slot_number.asc.nullslast",
   ): Response<List<TournamentEntry>>
 
   @GET("rest/v1/tournament_participants")

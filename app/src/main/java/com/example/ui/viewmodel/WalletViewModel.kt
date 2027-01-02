@@ -228,37 +228,6 @@ class WalletViewModel(
     }
   }
 
-  fun recordLocalJoinDebit(
-    userId: String?,
-    tournamentMode: String,
-    entryFee: Double,
-    balanceAfter: Double?,
-    tournamentId: String? = null,
-    matchStartIso: String? = null,
-  ) {
-    if (userId.isNullOrBlank()) return
-    val nowMs = clockMs()
-    val entry = WalletLedgerEntry(
-      id = "local_join_${nowMs}_${tournamentMode.hashCode()}",
-      user_id = userId,
-      direction = "debit",
-      type = "debit",
-      bucket = "deposit",
-      amount = entryFee.coerceAtLeast(0.0),
-      balance_after = balanceAfter,
-      reason = formatJoinedTournamentHistoryTitle(tournamentMode),
-      title = formatJoinedTournamentHistoryTitle(tournamentMode),
-      tournament_id = tournamentId,
-      mode = normalizeModeLabel(tournamentMode).uppercase(Locale.US),
-      match_time = matchStartIso,
-      created_at = epochMillisToIsoUtc(nowMs),
-    )
-    _uiState.update { current ->
-      current.copy(ledgerEntries = listOf(entry) + current.ledgerEntries)
-    }
-    loadRequests(userId = userId, silent = true)
-  }
-
   suspend fun refreshWalletAfterJoin(
     userId: String?,
     tournamentId: String?,

@@ -49,7 +49,9 @@ data class MatchesUiState(
   val isLoading: Boolean = false,
   val isRefreshing: Boolean = false,
   val isLoadingMore: Boolean = false,
+  val isLoadingUserEntries: Boolean = false,
   val errorMessage: String? = null,
+  val myMatchesError: String? = null,
   val userEntriesByTournamentId: Map<String, TournamentEntry> = emptyMap(),
   val joinedTournamentsById: Map<String, Tournament> = emptyMap(),
   val hiddenForMeIds: Set<String> = emptySet(),
@@ -165,10 +167,17 @@ class MatchesViewModel(
   fun loadInitial(userId: String?, profileId: String? = null) {
     val cleanUserId = userId?.trim()?.takeIf { it.isNotBlank() }
     val cleanProfileId = profileId?.trim()?.takeIf { it.isNotBlank() }
-    val identityChanged = cleanUserId != currentUserId || cleanProfileId != currentProfileId
+    val previousUserId = currentUserId
+    val previousProfileId = currentProfileId
+    // Only clear user-scoped entries on actual account switch or explicit sign-out;
+    // never wipe while auth/profile IDs are still hydrating from null.
+    val switchedAccount =
+      (previousUserId != null && cleanUserId != null && cleanUserId != previousUserId) ||
+        (previousProfileId != null && cleanProfileId != null && cleanProfileId != previousProfileId)
+    val signedOut = previousUserId != null && cleanUserId == null
     currentUserId = cleanUserId
     currentProfileId = cleanProfileId
-    if (identityChanged) {
+    if (switchedAccount || signedOut) {
       _uiState.update {
         it.copy(
           userEntriesByTournamentId = emptyMap(),
@@ -176,6 +185,8 @@ class MatchesViewModel(
           hiddenForMeIds = emptySet(),
           selectedTournament = null,
           selectedTournamentEntries = emptyList(),
+          myMatchesError = null,
+          isLoadingUserEntries = false,
         )
       }
     }
@@ -223,27 +234,19 @@ class MatchesViewModel(
   }
 
   fun refreshMyMatches(silent: Boolean = true) {
-    // Always prune stale/orphan tickets and reload strictly from live tournament_participants + tournaments
-    _uiState.update { state ->
-      val liveTournamentKeysLower = state.joinedTournamentsById.keys.map { it.lowercase() }.toSet()
-      val prunedEntries = state.userEntriesByTournamentId.filterKeys { it.lowercase() in liveTournamentKeysLower }
-      state.copy(
-        userEntriesByTournamentId = prunedEntries,
-        hiddenForMeIds = prunedEntries.keys,
-      )
-    }
     val candidates = candidateUserIds()
-    if (candidates.isNotEmpty()) {
-      loadUserEntries(candidates.first(), candidates.getOrNull(1))
-    } else {
-      _uiState.update {
-        it.copy(
-          userEntriesByTournamentId = emptyMap(),
-          joinedTournamentsById = emptyMap(),
-          hiddenForMeIds = emptySet(),
+    if (candidates.isEmpty()) {
+      // Auth session is not hydrated yet — never wipe existing My Matches state here.
+      runCatching {
+        android.util.Log.w(
+          "MatchesViewModel",
+          "refreshMyMatches skipped clearing state: no authenticated user UUID ready yet"
         )
       }
+      return
     }
+    // Never prune or overwrite joinedTournamentIds/myMatches before the live Supabase read finishes.
+    loadUserEntries(candidates.first(), candidates.getOrNull(1))
     if (!silent && _uiState.value.isRefreshing) return
     loadPage(page = 0, append = false, silent = silent, isManualRefresh = !silent)
   }
@@ -628,75 +631,137 @@ class MatchesViewModel(
     cleanUserId: String,
     profileId: String? = currentProfileId,
   ) {
-    if (!TournamentRepository.isValidUuid(cleanUserId)) return
+    if (!TournamentRepository.isValidUuid(cleanUserId)) {
+      runCatching {
+        android.util.Log.w(
+          "MatchesViewModel",
+          "loadUserEntriesSync skipped: invalid user UUID '$cleanUserId'"
+        )
+      }
+      return
+    }
     userEntriesMutex.withLock {
-      val candidates = candidateUserIds()
-      var fetchedRows: List<TournamentEntry>? = null
-      var readError: String? = null
+      _uiState.update { it.copy(isLoadingUserEntries = true) }
+      try {
+        val candidates = (candidateUserIds() + listOfNotNull(cleanUserId, profileId?.trim()))
+          .filter { TournamentRepository.isValidUuid(it) }
+          .distinct()
+        var fetchedRows: List<TournamentEntry>? = null
+        var readError: String? = null
+        var rpcError: String? = null
+        var rpcAttempted = false
+        var rpcSucceeded = false
 
-      when (val res = tournamentRepository.fetchUserEntries(cleanUserId, profileId)) {
-        is RepoResult.Success -> {
-          fetchedRows = res.data
-        }
-        is RepoResult.Error -> {
-          readError = res.message
-          runCatching {
-            android.util.Log.e(
-              "MatchesViewModel",
-              "loadUserEntriesSync primary SELECT failed for user=$cleanUserId: ${res.message}"
-            )
+        when (val res = tournamentRepository.fetchUserEntries(cleanUserId, profileId)) {
+          is RepoResult.Success -> {
+            fetchedRows = res.data
+          }
+          is RepoResult.Error -> {
+            readError = res.message
+            runCatching {
+              android.util.Log.e(
+                "MatchesViewModel",
+                "loadUserEntriesSync primary SELECT failed for user=$cleanUserId: ${res.message}"
+              )
+            }
           }
         }
-      }
 
-      // If direct table SELECT failed OR returned empty (e.g. RLS returning 200 OK []),
-      // check via SECURITY DEFINER `get_tournament_participants` RPC so joined rows are never hidden.
-      if (fetchedRows.isNullOrEmpty()) {
-        val knownIds = (
-          _uiState.value.tournaments.mapNotNull { TournamentRepository.resolveValidTournamentId(it) } +
-            cachedAllActiveTournaments.keys +
-            _uiState.value.joinedTournamentsById.keys +
-            listOfNotNull(_uiState.value.selectedTournament?.resolvedId())
-          ).distinctBy { it.lowercase() }.take(30)
-        if (knownIds.isNotEmpty()) {
-          when (val rpcRes = tournamentRepository.fetchParticipantsViaRpcForIds(knownIds)) {
-            is RepoResult.Success -> {
-              val allRpcRows = rpcRes.data.values.flatten()
-              fetchedRows = allRpcRows.filter { it.matchesAnyUserId(candidates) }
-              val rpcCounts = TournamentRepository.countUniqueParticipantsByTournament(allRpcRows)
-              if (rpcCounts.isNotEmpty()) {
-                _uiState.update { state ->
-                  val mapped = knownIds.associateWith { id -> rpcCounts[id.lowercase()] ?: 0L }
-                  val updatedKeysLower = mapped.keys.map { it.lowercase() }.toSet()
-                  state.copy(
-                    slotCountsByTournamentId = state.slotCountsByTournamentId
-                      .filterKeys { it.lowercase() !in updatedKeysLower } + mapped
+        // If direct table SELECT failed OR returned empty (e.g. RLS returning 200 OK []),
+        // check via SECURITY DEFINER `get_tournament_participants` RPC so joined rows are never hidden.
+        if (fetchedRows.isNullOrEmpty()) {
+          val knownIds = (
+            _uiState.value.tournaments.mapNotNull { TournamentRepository.resolveValidTournamentId(it) } +
+              cachedAllActiveTournaments.keys +
+              _uiState.value.joinedTournamentsById.keys +
+              _uiState.value.userEntriesByTournamentId.keys +
+              listOfNotNull(_uiState.value.selectedTournament?.resolvedId())
+            ).filter { TournamentRepository.isValidUuid(it) }
+            .distinctBy { it.lowercase() }
+            .take(30)
+          if (knownIds.isNotEmpty()) {
+            rpcAttempted = true
+            when (val rpcRes = tournamentRepository.fetchParticipantsViaRpcForIds(knownIds)) {
+              is RepoResult.Success -> {
+                rpcSucceeded = true
+                val allRpcRows = rpcRes.data.values.flatten()
+                fetchedRows = allRpcRows.filter { it.matchesAnyUserId(candidates) }
+                val rpcCounts = TournamentRepository.countUniqueParticipantsByTournament(allRpcRows)
+                if (rpcCounts.isNotEmpty()) {
+                  _uiState.update { state ->
+                    val mapped = knownIds.associateWith { id -> rpcCounts[id.lowercase()] ?: 0L }
+                    val updatedKeysLower = mapped.keys.map { it.lowercase() }.toSet()
+                    state.copy(
+                      slotCountsByTournamentId = state.slotCountsByTournamentId
+                        .filterKeys { it.lowercase() !in updatedKeysLower } + mapped
+                    )
+                  }
+                }
+              }
+              is RepoResult.Error -> {
+                rpcError = rpcRes.message
+                runCatching {
+                  android.util.Log.e(
+                    "MatchesViewModel",
+                    "loadUserEntriesSync RPC fallback also failed: ${rpcRes.message}"
                   )
                 }
               }
             }
-            is RepoResult.Error -> {
-              runCatching {
-                android.util.Log.e(
-                  "MatchesViewModel",
-                  "loadUserEntriesSync RPC fallback also failed: ${rpcRes.message}"
-                )
-              }
-            }
           }
         }
-      }
 
-      val resolvedRows = fetchedRows ?: return@withLock
-      val fetchedMap = resolvedRows
-        .filter { TournamentRepository.isValidUuid(it.tournament_id) }
-        .associateBy { it.tournament_id.trim() }
-      val joinedIds = fetchedMap.keys.distinctBy { it.lowercase() }
+        val resolvedRows = fetchedRows
+        if (resolvedRows == null) {
+          val combinedError = listOfNotNull(
+            readError?.let { "SELECT: $it" },
+            rpcError?.let { "RPC: $it" },
+          ).joinToString(" | ").ifBlank {
+            "Could not load joined matches from tournament_participants."
+          }
+          runCatching {
+            android.util.Log.e(
+              "MatchesViewModel",
+              "loadUserEntriesSync preserving existing state after read failure: $combinedError"
+            )
+          }
+          _uiState.update {
+            it.copy(
+              isLoadingUserEntries = false,
+              myMatchesError = "Could not sync My Matches: $combinedError",
+            )
+          }
+          return@withLock
+        }
 
-      if (joinedIds.isEmpty()) {
-        // Don't wipe out a live joined entry that was already confirmed via P0001/RPC during this session
-        // if readError happened on direct SELECT.
-        if (readError == null) {
+        val fetchedMap = resolvedRows
+          .filter { TournamentRepository.isValidUuid(it.tournament_id) }
+          .associateBy { TournamentRepository.normalizeUuid(it.tournament_id) }
+        val joinedIds = fetchedMap.keys.distinct()
+
+        if (joinedIds.isEmpty()) {
+          // Only clear existing My Matches state when the live reads actually succeeded with NO errors.
+          val hasAnyReadError = readError != null || (rpcAttempted && !rpcSucceeded)
+          if (hasAnyReadError) {
+            val combinedError = listOfNotNull(
+              readError?.let { "SELECT: $it" },
+              rpcError?.let { "RPC: $it" },
+            ).joinToString(" | ").ifBlank { "Participant read failed." }
+            runCatching {
+              android.util.Log.w(
+                "MatchesViewModel",
+                "loadUserEntriesSync keeping existing My Matches state because a read errored: $combinedError"
+              )
+            }
+            _uiState.update {
+              it.copy(
+                isLoadingUserEntries = false,
+                myMatchesError = "Could not verify joined matches: $combinedError",
+              )
+            }
+            return@withLock
+          }
+
           _uiState.update { state ->
             val computed = recomputeLobbyCounts(
               current = state,
@@ -708,78 +773,81 @@ class MatchesViewModel(
               userEntriesByTournamentId = emptyMap(),
               joinedTournamentsById = emptyMap(),
               hiddenForMeIds = emptySet(),
+              isLoadingUserEntries = false,
+              myMatchesError = null,
               modeLobbyCounts = computed.modeLobbyCounts,
               activeLobbyCount = computed.activeLobbyCount,
               activeFreeLobbyCount = computed.activeFreeLobbyCount,
             )
+          }
+          return@withLock
+        }
+
+        when (val tRes = tournamentRepository.fetchTournamentsByIds(joinedIds)) {
+          is RepoResult.Success -> {
+            // Strictly replace joinedTournamentsById and prune orphan entries confirmed missing from live tournaments table.
+            val liveById = tRes.data.mapNotNull { item ->
+              TournamentRepository.resolveValidTournamentId(item)?.let { tid ->
+                val normTid = TournamentRepository.normalizeUuid(tid)
+                val normalized = if (item.id == normTid) item else item.copy(id = normTid)
+                normTid to normalized
+              }
+            }.toMap()
+            val liveKeysLower = liveById.keys
+            val liveEntries = fetchedMap.filterKeys { it in liveKeysLower }
+            val orphanIds = fetchedMap.keys.filter { it !in liveKeysLower }
+            if (orphanIds.isNotEmpty()) {
+              runCatching {
+                android.util.Log.w(
+                  "MatchesViewModel",
+                  "loadUserEntriesSync skipped ${orphanIds.size} orphan participant row(s) missing from public.tournaments: $orphanIds"
+                )
+              }
+            }
+            val liveHidden = liveEntries.keys
+
+            _uiState.update { state ->
+              val computed = recomputeLobbyCounts(
+                current = state,
+                tournaments = state.tournaments,
+                hiddenOrJoinedIds = liveHidden,
+                modeFilter = state.selectedModeFilter,
+              )
+              state.copy(
+                userEntriesByTournamentId = liveEntries,
+                joinedTournamentsById = liveById,
+                hiddenForMeIds = liveHidden,
+                isLoadingUserEntries = false,
+                myMatchesError = null,
+                modeLobbyCounts = computed.modeLobbyCounts,
+                activeLobbyCount = computed.activeLobbyCount,
+                activeFreeLobbyCount = computed.activeFreeLobbyCount,
+              )
+            }
+            val validLiveIds = liveById.keys.toList()
+            if (validLiveIds.isNotEmpty()) {
+              fetchSlotCountsForIdsSync(validLiveIds)
+            }
+          }
+          is RepoResult.Error -> {
+            runCatching {
+              android.util.Log.e(
+                "MatchesViewModel",
+                "loadUserEntriesSync fetchTournamentsByIds failed: ${tRes.message}; preserving existing My Matches state"
+              )
+            }
+            // Never drop joined matches on a transient fetchTournamentsByIds error.
+            _uiState.update { state ->
+              state.copy(
+                isLoadingUserEntries = false,
+                myMatchesError = "Could not load match details for your joined entries: ${tRes.message}",
+              )
+            }
           }
         }
-        return@withLock
-      }
-
-      when (val tRes = tournamentRepository.fetchTournamentsByIds(joinedIds)) {
-        is RepoResult.Success -> {
-          // Strictly replace joinedTournamentsById and prune orphan entries missing from live tournaments table.
-          val liveById = tRes.data.mapNotNull { item ->
-            TournamentRepository.resolveValidTournamentId(item)?.let { tid ->
-              val normalized = if (item.id == tid) item else item.copy(id = tid)
-              tid to normalized
-            }
-          }.toMap()
-          val liveKeysLower = liveById.keys.map { it.lowercase() }.toSet()
-          val liveEntries = fetchedMap.filterKeys { it.lowercase() in liveKeysLower }
-          val liveHidden = liveEntries.keys
-
-          _uiState.update { state ->
-            val computed = recomputeLobbyCounts(
-              current = state,
-              tournaments = state.tournaments,
-              hiddenOrJoinedIds = liveHidden,
-              modeFilter = state.selectedModeFilter,
-            )
-            state.copy(
-              userEntriesByTournamentId = liveEntries,
-              joinedTournamentsById = liveById,
-              hiddenForMeIds = liveHidden,
-              modeLobbyCounts = computed.modeLobbyCounts,
-              activeLobbyCount = computed.activeLobbyCount,
-              activeFreeLobbyCount = computed.activeFreeLobbyCount,
-            )
-          }
-          val validLiveIds = liveById.keys.toList()
-          if (validLiveIds.isNotEmpty()) {
-            fetchSlotCountsForIdsSync(validLiveIds)
-          }
-        }
-        is RepoResult.Error -> {
-          runCatching {
-            android.util.Log.e(
-              "MatchesViewModel",
-              "loadUserEntriesSync fetchTournamentsByIds failed: ${tRes.message}"
-            )
-          }
-          // Keep only entries matching currently known live tournaments; never show orphan rows.
-          _uiState.update { state ->
-            val knownLower = state.joinedTournamentsById.keys.map { it.lowercase() }.toSet()
-            val filteredEntries = fetchedMap.filterKeys { it.lowercase() in knownLower }
-            val filteredJoined = state.joinedTournamentsById.filterKeys { key ->
-              filteredEntries.keys.any { it.equals(key, ignoreCase = true) }
-            }
-            val computed = recomputeLobbyCounts(
-              current = state,
-              tournaments = state.tournaments,
-              hiddenOrJoinedIds = filteredEntries.keys,
-              modeFilter = state.selectedModeFilter,
-            )
-            state.copy(
-              userEntriesByTournamentId = filteredEntries,
-              joinedTournamentsById = filteredJoined,
-              hiddenForMeIds = filteredEntries.keys,
-              modeLobbyCounts = computed.modeLobbyCounts,
-              activeLobbyCount = computed.activeLobbyCount,
-              activeFreeLobbyCount = computed.activeFreeLobbyCount,
-            )
-          }
+      } finally {
+        _uiState.update { state ->
+          if (state.isLoadingUserEntries) state.copy(isLoadingUserEntries = false) else state
         }
       }
     }
@@ -861,7 +929,8 @@ class MatchesViewModel(
 
       when (entriesRes) {
         is RepoResult.Success -> {
-          val candidates = candidateUserIds()
+          val normTid = TournamentRepository.normalizeUuid(cleanTournamentId)
+          val candidates = candidateUserIds().map { TournamentRepository.normalizeUuid(it) }.filter { it.isNotEmpty() }
           val sortedEntries = entriesRes.data.sortedWith(
             compareBy<TournamentEntry>({ it.slot_number ?: Int.MAX_VALUE }, { it.created_at ?: "" }, { it.id })
           )
@@ -874,14 +943,14 @@ class MatchesViewModel(
 
           _uiState.update { state ->
             val baseTournament = (tournamentRes as? RepoResult.Success)?.data
-              ?: state.selectedTournament?.takeIf { it.resolvedId().equals(cleanTournamentId, ignoreCase = true) }
-            val updatedSelected = if (state.selectedTournament?.resolvedId()?.equals(cleanTournamentId, ignoreCase = true) == true) {
+              ?: state.selectedTournament?.takeIf { TournamentRepository.normalizeUuid(it.resolvedId()) == normTid }
+            val updatedSelected = if (TournamentRepository.normalizeUuid(state.selectedTournament?.resolvedId()) == normTid) {
               baseTournament ?: state.selectedTournament
             } else {
               state.selectedTournament
             }
             val updatedList = state.tournaments.map { item ->
-              if (item.resolvedId().equals(cleanTournamentId, ignoreCase = true)) {
+              if (TournamentRepository.normalizeUuid(item.resolvedId()) == normTid) {
                 baseTournament ?: item
               } else {
                 item
@@ -889,18 +958,18 @@ class MatchesViewModel(
             }
             val updatedUserEntries = when {
               matchedUserParticipant != null ->
-                state.userEntriesByTournamentId.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                  (cleanTournamentId to matchedUserParticipant)
+                state.userEntriesByTournamentId.filterKeys { TournamentRepository.normalizeUuid(it) != normTid } +
+                  (normTid to matchedUserParticipant)
               candidates.isNotEmpty() ->
-                state.userEntriesByTournamentId.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) }
+                state.userEntriesByTournamentId.filterKeys { TournamentRepository.normalizeUuid(it) != normTid }
               else -> state.userEntriesByTournamentId
             }
             val updatedJoinedMap = when {
               matchedUserParticipant != null && baseTournament != null ->
-                state.joinedTournamentsById.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                  (cleanTournamentId to baseTournament)
+                state.joinedTournamentsById.filterKeys { TournamentRepository.normalizeUuid(it) != normTid } +
+                  (normTid to baseTournament)
               candidates.isNotEmpty() && matchedUserParticipant == null ->
-                state.joinedTournamentsById.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) }
+                state.joinedTournamentsById.filterKeys { TournamentRepository.normalizeUuid(it) != normTid }
               else -> state.joinedTournamentsById
             }
             val computed = recomputeLobbyCounts(
@@ -1302,24 +1371,45 @@ class MatchesViewModel(
         }
         is RepoResult.Error -> {
           if (TournamentRepository.isAlreadyJoinedError(res.message)) {
+            val normTournamentId = TournamentRepository.normalizeUuid(cleanTournamentId)
+            val normUserId = TournamentRepository.normalizeUuid(cleanUserId)
+            val normProfileId = currentProfileId?.let { TournamentRepository.normalizeUuid(it) }?.takeIf { it.isNotEmpty() }
             runCatching {
               android.util.Log.i(
                 "MatchesViewModel",
-                "joinTournament returned already-joined for tournament=$cleanTournamentId user=$cleanUserId: ${res.message}; re-fetching live participants"
+                "joinTournament returned already-joined for tournament_id=$normTournamentId auth.uid()=$normUserId profile_id=$normProfileId: ${res.message}; re-fetching tournament + participants"
               )
             }
             val parsedSlot = TournamentRepository.parseSlotFromAlreadyJoinedError(res.message)
+            var refreshedTournament: Tournament? = null
+            var tournamentReadError: String? = null
             var refreshedRows: List<TournamentEntry>? = null
+            var rosterReadError: String? = null
 
             coroutineScope {
-              val entriesJob = async {
-                when (val liveRes = tournamentRepository.fetchTournamentEntries(cleanTournamentId)) {
-                  is RepoResult.Success -> refreshedRows = liveRes.data
+              val tournamentJob = async {
+                when (val tRes = tournamentRepository.fetchTournamentById(normTournamentId)) {
+                  is RepoResult.Success -> refreshedTournament = tRes.data
                   is RepoResult.Error -> {
+                    tournamentReadError = tRes.message
                     runCatching {
                       android.util.Log.e(
                         "MatchesViewModel",
-                        "already-joined re-fetch fetchTournamentEntries failed: ${liveRes.message}"
+                        "already-joined re-fetch fetchTournamentById failed tid=$normTournamentId: ${tRes.message}"
+                      )
+                    }
+                  }
+                }
+              }
+              val entriesJob = async {
+                when (val liveRes = tournamentRepository.fetchTournamentEntries(normTournamentId)) {
+                  is RepoResult.Success -> refreshedRows = liveRes.data
+                  is RepoResult.Error -> {
+                    rosterReadError = liveRes.message
+                    runCatching {
+                      android.util.Log.e(
+                        "MatchesViewModel",
+                        "already-joined re-fetch fetchTournamentEntries failed tid=$normTournamentId: ${liveRes.message}"
                       )
                     }
                   }
@@ -1327,7 +1417,7 @@ class MatchesViewModel(
               }
               val userEntriesJob = async {
                 try {
-                  loadUserEntriesSync(cleanUserId = cleanUserId, profileId = currentProfileId)
+                  loadUserEntriesSync(cleanUserId = normUserId, profileId = normProfileId)
                 } catch (e: Exception) {
                   runCatching { android.util.Log.e("MatchesViewModel", "already-joined loadUserEntriesSync failed", e) }
                 }
@@ -1346,59 +1436,145 @@ class MatchesViewModel(
                   runCatching { android.util.Log.e("MatchesViewModel", "already-joined wallet sync failed", e) }
                 }
               }
+              tournamentJob.await()
               entriesJob.await()
               userEntriesJob.await()
               feedJob.await()
               walletJob.await()
             }
 
-            val candidates = candidateUserIds()
-            val liveFromRoster = refreshedRows?.firstOrNull { it.matchesAnyUserId(candidates) }
+            val candidates = (candidateUserIds() + listOfNotNull(normUserId, normProfileId))
+              .map { TournamentRepository.normalizeUuid(it) }
+              .filter { TournamentRepository.isValidUuid(it) }
+              .distinct()
+            val rosterList = refreshedRows
+            val rosterMatchIndex = rosterList?.indexOfFirst { row ->
+              val rowTid = TournamentRepository.normalizeUuid(row.tournament_id)
+              (rowTid.isEmpty() || rowTid == normTournamentId) && row.matchesAnyUserId(candidates)
+            } ?: -1
+            val liveFromRoster = if (rosterMatchIndex >= 0) rosterList?.get(rosterMatchIndex) else null
             val liveFromMap = _uiState.value.userEntriesByTournamentId.entries
-              .firstOrNull { it.key.equals(cleanTournamentId, ignoreCase = true) }?.value
-            val confirmedEntry = liveFromRoster ?: liveFromMap ?: run {
+              .firstOrNull { TournamentRepository.normalizeUuid(it.key) == normTournamentId }?.value
+            // Do NOT reject a verified participant row when slot_number is NULL.
+            val confirmedEntry = liveFromRoster ?: liveFromMap
+
+            val allIdsToRefresh = (
+              _uiState.value.tournaments.mapNotNull { TournamentRepository.resolveValidTournamentId(it) } +
+                _uiState.value.joinedTournamentsById.keys +
+                listOf(normTournamentId)
+              ).map { TournamentRepository.normalizeUuid(it) }.filter { it.isNotEmpty() }.distinct()
+            fetchSlotCountsForIdsSync(allIdsToRefresh)
+
+            if (confirmedEntry == null) {
+              // NEVER synthesize a fake TournamentEntry or show "Already joined — Slot #1 confirmed."
+              // Show exact tournament_id + auth.uid() + returned participant IDs so mismatches are obvious immediately.
+              val returnedUserIds = rosterList
+                ?.map { TournamentRepository.normalizeUuid(it.resolvedUserId()).ifBlank { "<blank>" } }
+                ?.distinct()
+                ?.joinToString(",")
+                ?.ifBlank { "none" }
+                ?: "read_error"
+              val participantsFetched = rosterList?.size ?: -1
+              val debugDetails = buildString {
+                append("tournament_id=$normTournamentId | ")
+                append("auth.uid()=$normUserId | ")
+                if (!normProfileId.isNullOrBlank() && normProfileId != normUserId) {
+                  append("profile_id=$normProfileId | ")
+                }
+                append("tournament_found=${refreshedTournament != null} | ")
+                append("participants_fetched=$participantsFetched | ")
+                append("returned_user_ids=$returnedUserIds")
+              }
+              val rpcDebugDetail = if (participantsFetched == 0 || !res.debugContext.isNullOrBlank()) {
+                res.debugContext?.takeIf { it.isNotBlank() }
+                  ?: "rpc=join_tournament_atomic | args={p_tournament_id=$normTournamentId, p_desired_slot=$nextSlot} | raw=${res.message}"
+              } else {
+                null
+              }
+              val readDetail = listOfNotNull(
+                tournamentReadError?.let { "Tournament read: $it" },
+                rosterReadError?.let { "Roster read: $it" },
+                _uiState.value.myMatchesError,
+              ).joinToString(" | ")
+              val unverifiedMessage = buildString {
+                append("Server returned already joined (P0001), but your row was not found in tournament_participants. ")
+                append("Debug: [$debugDetails]. ")
+                if (!rpcDebugDetail.isNullOrBlank()) {
+                  append("RPC: [$rpcDebugDetail]. ")
+                }
+                if (readDetail.isNotBlank()) {
+                  append(readDetail)
+                }
+              }
               runCatching {
-                android.util.Log.w(
+                android.util.Log.e(
                   "MatchesViewModel",
-                  "Server confirmed already joined (P0001) but participant SELECT/RPC returned 0 matching rows for user=$cleanUserId tid=$cleanTournamentId; check SELECT RLS policy on tournament_participants."
+                  "already-joined verification failed: $unverifiedMessage"
                 )
               }
-              TournamentEntry(
-                id = "joined_${cleanTournamentId}_$cleanUserId",
-                tournament_id = cleanTournamentId,
-                user_id = cleanUserId,
-                slot_number = parsedSlot ?: 1,
-              )
+              _uiState.update { state ->
+                state.copy(
+                  isJoining = false,
+                  joinSheetError = unverifiedMessage,
+                  errorMessage = unverifiedMessage,
+                  myMatchesError = unverifiedMessage,
+                  actionMessage = null,
+                )
+              }
+              return@launch
             }
-            val liveCountFromRoster = maxOf((refreshedRows?.size ?: 0).toLong(), 1L)
+
+            val resolvedTournament = (refreshedTournament ?: tournament).let { item ->
+              if (TournamentRepository.normalizeUuid(item.id) == normTournamentId && item.id == normTournamentId) {
+                item
+              } else {
+                item.copy(id = normTournamentId)
+              }
+            }
+            val liveCountFromRoster = rosterList?.let {
+              TournamentRepository.countUniqueParticipantsByTournament(it)[normTournamentId]
+                ?: it.size.toLong()
+            }
+            val displaySlot = confirmedEntry.slot_number
+              ?: parsedSlot
+              ?: (if (rosterMatchIndex >= 0) rosterMatchIndex + 1 else 1)
 
             _uiState.update { state ->
               val updatedUserEntries = state.userEntriesByTournamentId
-                .filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                (cleanTournamentId to confirmedEntry)
+                .filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                (normTournamentId to confirmedEntry)
               val updatedJoinedMap = state.joinedTournamentsById
-                .filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                (cleanTournamentId to tournament)
-              val currentCount = TournamentRepository.findSlotCount(state.slotCountsByTournamentId, cleanTournamentId) ?: 0L
-              val updatedCounts = state.slotCountsByTournamentId
-                .filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                (cleanTournamentId to maxOf(currentCount, liveCountFromRoster))
+                .filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                (normTournamentId to resolvedTournament)
+              val updatedCounts = if (liveCountFromRoster != null) {
+                state.slotCountsByTournamentId
+                  .filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                  (normTournamentId to liveCountFromRoster)
+              } else {
+                state.slotCountsByTournamentId
+              }
               val computed = recomputeLobbyCounts(
                 current = state,
                 tournaments = state.tournaments,
                 hiddenOrJoinedIds = updatedUserEntries.keys,
                 modeFilter = state.selectedModeFilter,
               )
-              val updatedSelectedEntries = if (state.selectedTournament?.resolvedId()?.equals(cleanTournamentId, ignoreCase = true) == true) {
-                refreshedRows?.takeIf { it.isNotEmpty() } ?: listOf(confirmedEntry)
+              val updatedSelectedEntries = if (TournamentRepository.normalizeUuid(state.selectedTournament?.resolvedId()) == normTournamentId) {
+                rosterList ?: state.selectedTournamentEntries
               } else {
                 state.selectedTournamentEntries
+              }
+              val updatedSelectedTournament = if (TournamentRepository.normalizeUuid(state.selectedTournament?.resolvedId()) == normTournamentId) {
+                resolvedTournament
+              } else {
+                state.selectedTournament
               }
               state.copy(
                 userEntriesByTournamentId = updatedUserEntries,
                 joinedTournamentsById = updatedJoinedMap,
                 hiddenForMeIds = updatedUserEntries.keys,
                 slotCountsByTournamentId = updatedCounts,
+                selectedTournament = updatedSelectedTournament,
                 selectedTournamentEntries = updatedSelectedEntries,
                 modeLobbyCounts = computed.modeLobbyCounts,
                 activeLobbyCount = computed.activeLobbyCount,
@@ -1406,17 +1582,11 @@ class MatchesViewModel(
                 confirmingJoinTournament = null,
                 joinSheetError = null,
                 errorMessage = null,
+                myMatchesError = null,
                 isJoining = false,
-                actionMessage = "Already joined — Slot #${confirmedEntry.slot_number ?: parsedSlot ?: 1} confirmed.",
+                actionMessage = "Already joined — Slot #$displaySlot confirmed.",
               )
             }
-
-            val allIdsToRefresh = (
-              _uiState.value.tournaments.mapNotNull { TournamentRepository.resolveValidTournamentId(it) } +
-                _uiState.value.joinedTournamentsById.keys +
-                listOf(cleanTournamentId)
-              ).distinctBy { it.lowercase() }
-            fetchSlotCountsForIdsSync(allIdsToRefresh)
             return@launch
           }
 

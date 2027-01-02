@@ -114,6 +114,8 @@ begin
           select
             %s, te.tournament_id, te.user_id, %s, %s, %s, %s, %s
           from public.tournament_entries te
+          inner join public.tournaments t on t.id = te.tournament_id
+          inner join public.profiles p on p.id = te.user_id
           on conflict (tournament_id, user_id) do nothing
         $sql$,
         v_id_expr,
@@ -221,9 +223,22 @@ create policy "wallet_ledger_select_self_or_admin"
   to authenticated
   using (user_id = auth.uid() or public.is_authorized_admin());
 
--- 3. Atomic RPC: Validate -> Lock -> Enforce SLOT FULL -> Deduct Fee -> Insert tournament_participants & wallet_transactions
-drop function if exists public.join_tournament_atomic(uuid);
-drop function if exists public.join_tournament_atomic(uuid, integer);
+-- 3. Atomic RPC: Validate -> Lock -> Reconcile Stale Legacy Row / Enforce SLOT FULL -> Deduct Fee -> Insert tournament_participants & wallet_transactions
+-- Drop ALL existing overloads of public.join_tournament_atomic so PostgREST can never route to a stale legacy function.
+do $$
+declare
+  v_sig text;
+begin
+  for v_sig in
+    select p.oid::regprocedure::text
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = 'join_tournament_atomic'
+  loop
+    execute format('drop function if exists %s cascade', v_sig);
+  end loop;
+end $$;
 
 create or replace function public.join_tournament_atomic(
   p_tournament_id uuid,
@@ -239,6 +254,9 @@ declare
   v_tournament public.tournaments;
   v_profile public.profiles;
   v_participant public.tournament_participants;
+  v_legacy_exists boolean := false;
+  v_legacy_slot integer;
+  v_already_debited boolean := false;
   v_fee numeric(12,2);
   v_filled_count integer;
   v_slot integer;
@@ -284,15 +302,64 @@ begin
     raise exception 'You have already joined this tournament (Slot #%).', coalesce(v_participant.slot_number, 1);
   end if;
 
+  -- Check if a stale/legacy row exists in tournament_entries while tournament_participants has 0 rows.
+  if to_regclass('public.tournament_entries') is not null then
+    begin
+      execute 'select exists (select 1 from public.tournament_entries where tournament_id = $1 and user_id = $2)'
+        into v_legacy_exists
+        using p_tournament_id, v_uid;
+    exception when undefined_column then
+      v_legacy_exists := false;
+    end;
+
+    if v_legacy_exists then
+      begin
+        execute 'select slot_number from public.tournament_entries where tournament_id = $1 and user_id = $2 limit 1'
+          into v_legacy_slot
+          using p_tournament_id, v_uid;
+      exception when undefined_column then
+        v_legacy_slot := null;
+      end;
+    end if;
+  end if;
+
+  -- Check if this user already paid for this exact tournament (avoid double-charging during reconciliation).
+  select exists (
+    select 1
+    from public.wallet_transactions wt
+    where wt.user_id = v_uid
+      and wt.tournament_id = p_tournament_id
+      and lower(coalesce(wt.direction, wt.type, '')) = 'debit'
+  ) into v_already_debited;
+
+  if not v_already_debited and to_regclass('public.wallet_ledger') is not null then
+    select exists (
+      select 1
+      from public.wallet_ledger wl
+      where wl.user_id = v_uid
+        and lower(coalesce(wl.direction, '')) = 'debit'
+        and wl.reason ilike '%[tid:' || p_tournament_id::text || ']%'
+    ) into v_already_debited;
+  end if;
+
   select count(*)::integer into v_filled_count
   from public.tournament_participants
   where tournament_id = p_tournament_id;
 
-  if coalesce(v_tournament.max_slots, 0) > 0 and v_filled_count >= v_tournament.max_slots then
+  if coalesce(v_tournament.max_slots, 0) > 0 and v_filled_count >= v_tournament.max_slots and not v_already_debited then
     raise exception 'SLOT FULL (% / % slots joined).', v_filled_count, v_tournament.max_slots;
   end if;
 
-  if p_desired_slot is not null and p_desired_slot >= 1 and (coalesce(v_tournament.max_slots, 0) <= 0 or p_desired_slot <= v_tournament.max_slots) then
+  if v_legacy_slot is not null and v_legacy_slot >= 1 then
+    if not exists (
+      select 1 from public.tournament_participants
+      where tournament_id = p_tournament_id and slot_number = v_legacy_slot
+    ) then
+      v_slot := v_legacy_slot;
+    end if;
+  end if;
+
+  if v_slot is null and p_desired_slot is not null and p_desired_slot >= 1 and (coalesce(v_tournament.max_slots, 0) <= 0 or p_desired_slot <= v_tournament.max_slots) then
     if not exists (
       select 1 from public.tournament_participants
       where tournament_id = p_tournament_id and slot_number = p_desired_slot
@@ -314,6 +381,25 @@ begin
 
   if v_slot is null then
     v_slot := v_filled_count + 1;
+  end if;
+
+  -- If the player already has a stale/legacy entry or prior debit for this tournament,
+  -- reconcile the missing public.tournament_participants row cleanly WITHOUT charging again.
+  if v_already_debited or v_legacy_exists then
+    insert into public.tournament_participants (
+      tournament_id,
+      user_id,
+      slot_number
+    ) values (
+      p_tournament_id,
+      v_uid,
+      v_slot
+    )
+    on conflict (tournament_id, user_id) do update
+      set slot_number = coalesce(public.tournament_participants.slot_number, excluded.slot_number)
+    returning * into v_participant;
+
+    return v_participant;
   end if;
 
   select * into v_profile
@@ -451,12 +537,25 @@ begin
     v_uid,
     v_slot
   )
+  on conflict (tournament_id, user_id) do nothing
   returning * into v_participant;
 
+  if v_participant.id is null then
+    select * into v_participant
+    from public.tournament_participants
+    where tournament_id = p_tournament_id
+      and user_id = v_uid
+    limit 1;
+  end if;
+
   if to_regclass('public.tournament_entries') is not null then
-    insert into public.tournament_entries (tournament_id, user_id, slot_number)
-    values (p_tournament_id, v_uid, v_slot)
-    on conflict do nothing;
+    begin
+      insert into public.tournament_entries (tournament_id, user_id, slot_number)
+      values (p_tournament_id, v_uid, v_slot)
+      on conflict do nothing;
+    exception when unique_violation then
+      null;
+    end;
   end if;
 
   if exists (
