@@ -346,4 +346,69 @@ class MyMatchesSyncRegressionTest {
       Dispatchers.resetMain()
     }
   }
+
+  @Test
+  fun joinHttp200WithSyntheticRpcIdAndEmptyParticipantsSurfacesRawRpcBody() = kotlinx.coroutines.runBlocking {
+    Dispatchers.setMain(Dispatchers.Unconfined)
+    try {
+      handler = { req ->
+        when {
+          req.contains("/rest/v1/tournaments") -> 200 to sampleTournamentJson()
+          else -> 200 to "[]"
+        }
+      }
+
+      val tournament = Tournament(
+        id = tournamentId,
+        title = "Lone Wolf 1v1",
+        mode = "Lone Wolf",
+        entry_fee = 10.0,
+        prize_pool = 18.0,
+        max_slots = 2,
+        status = "upcoming",
+      )
+      val vm = MatchesViewModel(repository, sessionStore)
+      vm.loadInitial(userId = userId, profileId = userId)
+      delay(150)
+
+      vm.openConfirmJoinSheet(tournament)
+
+      // Live RPC returns 200 OK with no `id` field (causing synthetic `rpc_<tid>_<uid>`)
+      // while public.tournament_participants and get_tournament_participants remain empty.
+      val rawPayload = """{"success": true, "slot_number": 1}"""
+      handler = { req ->
+        when {
+          req.contains("/rest/v1/rpc/join_tournament_atomic") -> 200 to rawPayload
+          req.contains("/rest/v1/tournament_participants") -> 200 to "[]"
+          req.contains("/rest/v1/rpc/get_tournament_participants") -> 200 to "[]"
+          req.contains("/rest/v1/tournaments") -> 200 to sampleTournamentJson()
+          else -> 200 to "[]"
+        }
+      }
+
+      vm.joinTournamentFromConfirmSheet(walletBalance = 100.0)
+
+      val deadline = System.currentTimeMillis() + 3000L
+      while ((vm.uiState.value.isJoining || vm.uiState.value.joinSheetError == null) &&
+        System.currentTimeMillis() < deadline
+      ) {
+        delay(25)
+      }
+
+      val state = vm.uiState.value
+      val err = state.joinSheetError.orEmpty()
+      assertFalse(state.isJoining)
+      assertTrue("Must NOT fabricate a joined entry when DB returns []", state.userEntriesByTournamentId.isEmpty())
+      assertNotNull("Confirm sheet must stay open on unverified 200 OK", state.confirmingJoinTournament)
+      assertNotNull("Must surface verification error in join sheet", state.joinSheetError)
+      assertTrue("Error must include synthetic rpc_entry_id: $err", err.contains("rpc_entry_id=rpc_${tournamentId}_${userId}"))
+      assertTrue("Error must include rpc_raw prefix: $err", err.contains("rpc_raw="))
+      assertTrue("Error must include raw RPC body: $err", err.contains("\"success\": true"))
+      assertTrue("Error must include normalized tournament_id: $err", err.contains("tournament_id=$tournamentId"))
+      assertTrue("Error must include normalized auth.uid(): $err", err.contains("auth.uid()=$userId"))
+      assertTrue("Error must include participants_fetched=0: $err", err.contains("participants_fetched=0"))
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
 }

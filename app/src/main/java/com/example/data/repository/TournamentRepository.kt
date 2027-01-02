@@ -24,6 +24,10 @@ class TournamentRepository(
   private val client: SupabaseClient,
   private val authRepository: AuthRepository,
 ) {
+  @Volatile
+  var lastJoinRpcRawBody: String? = null
+    private set
+
   companion object {
     const val PAGE_SIZE = 25
     const val SLOT_COUNT_BATCH_SIZE = 25
@@ -185,12 +189,16 @@ class TournamentRepository(
         ?: (rootMap["result"] as? Map<*, *>)
         ?: rootMap
 
-      val resolvedTournamentId = nestedEntry.str("tournament_id")
-        ?: rootMap.str("tournament_id")
-        ?: tournamentId
-      val resolvedUserId = nestedEntry.str("user_id")
-        ?: rootMap.str("user_id")
-        ?: userId
+      val resolvedTournamentId = normalizeUuid(
+        nestedEntry.str("tournament_id")
+          ?: rootMap.str("tournament_id")
+          ?: tournamentId
+      )
+      val resolvedUserId = normalizeUuid(
+        nestedEntry.str("user_id")
+          ?: rootMap.str("user_id")
+          ?: userId
+      )
       val resolvedSlot = nestedEntry.intVal("slot_number")
         ?: nestedEntry.intVal("slot")
         ?: rootMap.intVal("slot_number")
@@ -881,6 +889,7 @@ class TournamentRepository(
     return authRepository.executeAuthenticated {
       val rpcName = "join_tournament_atomic"
       var actualDesiredSlot = slotNumber
+      lastJoinRpcRawBody = null
       fun buildRpcDebug(rawFormatted: String): String {
         val compactRaw = rawFormatted.replace("\r", " ").replace("\n", " ; ").trim()
         return "rpc=$rpcName | args={p_tournament_id=$cleanTournamentId, p_desired_slot=$actualDesiredSlot} | raw=$compactRaw"
@@ -944,10 +953,11 @@ class TournamentRepository(
           runCatching { android.util.Log.e("TournamentRepository", msg, e) }
           return@executeAuthenticated RepoResult.Error(msg, debugContext = buildRpcDebug(msg))
         }
+        lastJoinRpcRawBody = rawBody.trim().take(500)
         runCatching {
           android.util.Log.d(
             "TournamentRepository",
-            "$rpcName HTTP ${rpcResponse.code()} body=${rawBody.take(500)}"
+            "$rpcName HTTP ${rpcResponse.code()} body=${lastJoinRpcRawBody}"
           )
         }
         val parsedResult = parseJoinTournamentRpcPayload(

@@ -1228,6 +1228,14 @@ class MatchesViewModel(
       ) {
         is RepoResult.Success -> {
           val joinedEntry = res.data
+          val normTournamentId = TournamentRepository.normalizeUuid(cleanTournamentId)
+          val normUserId = TournamentRepository.normalizeUuid(cleanUserId)
+          val normProfileId = currentProfileId?.let { TournamentRepository.normalizeUuid(it) }?.takeIf { it.isNotEmpty() }
+          val normRpcUserId = TournamentRepository.normalizeUuid(joinedEntry.resolvedUserId())
+          val candidates = (candidateUserIds() + listOfNotNull(normUserId, normProfileId, normRpcUserId))
+            .map { TournamentRepository.normalizeUuid(it) }
+            .filter { TournamentRepository.isValidUuid(it) }
+            .distinct()
           val remainingBalance = computeRemainingBalanceAfterJoin(walletBalance, entryFee).coerceAtLeast(0.0)
           detailsEpoch += 1L
           tournamentsPageJob?.cancel()
@@ -1247,8 +1255,8 @@ class MatchesViewModel(
             val userEntriesJob = async {
               try {
                 loadUserEntriesSync(
-                  cleanUserId = cleanUserId,
-                  profileId = currentProfileId,
+                  cleanUserId = normUserId,
+                  profileId = normProfileId,
                 )
               } catch (e: Exception) {
                 runCatching { android.util.Log.e("MatchesViewModel", "loadUserEntriesSync failed after join", e) }
@@ -1264,9 +1272,9 @@ class MatchesViewModel(
               }
             }
             val detailJob = async {
-              if (_uiState.value.selectedTournament?.resolvedId()?.equals(cleanTournamentId, ignoreCase = true) == true) {
+              if (TournamentRepository.normalizeUuid(_uiState.value.selectedTournament?.resolvedId()) == normTournamentId) {
                 try {
-                  refreshSelectedTournamentEntriesSync(cleanTournamentId)
+                  refreshSelectedTournamentEntriesSync(normTournamentId)
                 } catch (e: Exception) {
                   runCatching { android.util.Log.e("MatchesViewModel", "refreshSelectedTournamentEntriesSync failed", e) }
                   syncError = syncError ?: (e.localizedMessage ?: "Could not refresh match roster.")
@@ -1283,33 +1291,40 @@ class MatchesViewModel(
           val allIdsToRefresh = (
             _uiState.value.tournaments.mapNotNull { TournamentRepository.resolveValidTournamentId(it) } +
               _uiState.value.joinedTournamentsById.keys +
-              listOf(cleanTournamentId)
-            ).distinctBy { it.lowercase() }
+              listOf(normTournamentId)
+            ).map { TournamentRepository.normalizeUuid(it) }.filter { it.isNotEmpty() }.distinct()
           fetchSlotCountsForIdsSync(allIdsToRefresh)
 
           // Verify the row actually landed in public.tournament_participants (never show fake "Joined" success).
           val liveUserEntry = _uiState.value.userEntriesByTournamentId.entries
-            .firstOrNull { it.key.equals(cleanTournamentId, ignoreCase = true) }?.value
+            .firstOrNull { TournamentRepository.normalizeUuid(it.key) == normTournamentId }?.value
+          var verifyRows: List<TournamentEntry>? = null
+          var verifyMatchIndex = -1
           val confirmedRow = if (liveUserEntry != null) {
             liveUserEntry
           } else {
-            when (val verifyEntries = tournamentRepository.fetchTournamentEntries(cleanTournamentId)) {
+            when (val verifyEntries = tournamentRepository.fetchTournamentEntries(normTournamentId)) {
               is RepoResult.Success -> {
+                verifyRows = verifyEntries.data
                 val liveCount = verifyEntries.data.size.toLong()
-                val matchForUser = verifyEntries.data.firstOrNull { it.matchesAnyUserId(candidateUserIds()) }
+                verifyMatchIndex = verifyEntries.data.indexOfFirst { row ->
+                  val rowTid = TournamentRepository.normalizeUuid(row.tournament_id)
+                  (rowTid.isEmpty() || rowTid == normTournamentId) && row.matchesAnyUserId(candidates)
+                }
+                val matchForUser = if (verifyMatchIndex >= 0) verifyEntries.data[verifyMatchIndex] else null
                 _uiState.update { state ->
                   val updatedCounts = state.slotCountsByTournamentId
-                    .filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                    (cleanTournamentId to liveCount)
+                    .filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                    (normTournamentId to liveCount)
                   val updatedUserEntries = if (matchForUser != null) {
-                    state.userEntriesByTournamentId.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                      (cleanTournamentId to matchForUser)
+                    state.userEntriesByTournamentId.filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                      (normTournamentId to matchForUser)
                   } else {
                     state.userEntriesByTournamentId
                   }
                   val updatedJoinedMap = if (matchForUser != null) {
-                    state.joinedTournamentsById.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } +
-                      (cleanTournamentId to tournament)
+                    state.joinedTournamentsById.filterKeys { TournamentRepository.normalizeUuid(it) != normTournamentId } +
+                      (normTournamentId to tournament)
                   } else {
                     state.joinedTournamentsById
                   }
@@ -1318,7 +1333,7 @@ class MatchesViewModel(
                     userEntriesByTournamentId = updatedUserEntries,
                     joinedTournamentsById = updatedJoinedMap,
                     hiddenForMeIds = updatedUserEntries.keys,
-                    selectedTournamentEntries = if (state.selectedTournament?.resolvedId()?.equals(cleanTournamentId, ignoreCase = true) == true) {
+                    selectedTournamentEntries = if (TournamentRepository.normalizeUuid(state.selectedTournament?.resolvedId()) == normTournamentId) {
                       verifyEntries.data
                     } else {
                       state.selectedTournamentEntries
@@ -1335,18 +1350,36 @@ class MatchesViewModel(
           }
 
           if (confirmedRow == null) {
+            val participantsFetched = verifyRows?.size ?: -1
+            val returnedUserIds = verifyRows
+              ?.map { TournamentRepository.normalizeUuid(it.resolvedUserId()).ifBlank { "<blank>" } }
+              ?.distinct()
+              ?.joinToString(",")
+              ?.ifBlank { "none" }
+              ?: "read_error"
+            val rawRpcBody = tournamentRepository.lastJoinRpcRawBody
+              ?.replace("\r", " ")
+              ?.replace("\n", " ")
+              ?.take(300)
+              ?: "<empty>"
+            val myMatchesErr = _uiState.value.myMatchesError
             val mismatchMessage = buildString {
-              append("Join was not recorded in tournament_participants. ")
-              if (!syncError.isNullOrBlank()) {
-                append(syncError)
+              append("Join returned HTTP 200, but your row was not found in tournament_participants. ")
+              append("Debug: [tournament_id=$normTournamentId | auth.uid()=$normUserId | ")
+              append("rpc_entry_id=${joinedEntry.id} | rpc_user_id=$normRpcUserId | ")
+              append("participants_fetched=$participantsFetched | returned_user_ids=$returnedUserIds | ")
+              append("rpc_raw=$rawRpcBody]. ")
+              val errDetail = listOfNotNull(syncError, myMatchesErr).joinToString(" | ")
+              if (errDetail.isNotBlank()) {
+                append(errDetail)
               } else {
-                append("Re-run supabase/join_tournament_atomic.sql in Supabase SQL Editor and check RLS policies.")
+                append("Re-run supabase/join_tournament_atomic.sql in Supabase SQL Editor so the RPC writes to public.tournament_participants.")
               }
             }
             runCatching {
               android.util.Log.e(
                 "MatchesViewModel",
-                "join verification failed for tournament=$cleanTournamentId user=$cleanUserId rpcEntry=${joinedEntry.id} syncError=$syncError"
+                "join verification failed for tournament=$normTournamentId user=$normUserId rpcEntry=${joinedEntry.id} participantsFetched=$participantsFetched returnedUserIds=$returnedUserIds rpcRaw=$rawRpcBody syncError=${syncError ?: myMatchesErr}"
               )
             }
             _uiState.update { state ->
@@ -1354,15 +1387,20 @@ class MatchesViewModel(
                 isJoining = false,
                 joinSheetError = mismatchMessage,
                 errorMessage = mismatchMessage,
+                myMatchesError = mismatchMessage,
               )
             }
           } else {
-            val assignedSlot = confirmedRow.slot_number ?: joinedEntry.slot_number ?: nextSlot ?: 1
+            val assignedSlot = confirmedRow.slot_number
+              ?: joinedEntry.slot_number
+              ?: nextSlot
+              ?: (if (verifyMatchIndex >= 0) verifyMatchIndex + 1 else 1)
             _uiState.update { state ->
               state.copy(
                 confirmingJoinTournament = null,
                 joinSheetError = null,
                 errorMessage = null,
+                myMatchesError = null,
                 isJoining = false,
                 actionMessage = "Joined match! Assigned Slot #$assignedSlot",
               )
@@ -1504,6 +1542,8 @@ class MatchesViewModel(
                 }
                 if (readDetail.isNotBlank()) {
                   append(readDetail)
+                } else if (participantsFetched == 0) {
+                  append("The live database is still running an older join_tournament_atomic function (returning 'Already joined' without a tournament_participants row). Run the updated join_tournament_atomic SQL in Supabase SQL Editor to drop old overloads and reconcile missing rows.")
                 }
               }
               runCatching {
