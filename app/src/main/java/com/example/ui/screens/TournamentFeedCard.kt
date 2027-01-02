@@ -182,7 +182,7 @@ fun TournamentMatchCard(
   } ?: modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_mode_lone_wolf
 
   val ctaLabel = when {
-    userEntry != null -> "JOINED • VIEW ROOM"
+    userEntry != null -> "JOINED"
     isCompleted -> "VIEW DETAILS"
     isFull -> "SLOT FULL"
     tournament.entry_fee <= 0.0 -> "JOIN - FREE"
@@ -483,7 +483,11 @@ fun TournamentMatchCard(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = if (isFull) "0 Spots Left" else "$spotsLeft Spots Left",
+            text = when {
+              isFull -> "0 Spots Left"
+              spotsLeft == 1 -> "1 Spot Left"
+              else -> "$spotsLeft Spots Left"
+            },
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
             color = if (isFull) AmberWarm else ElectricCyan,
           )

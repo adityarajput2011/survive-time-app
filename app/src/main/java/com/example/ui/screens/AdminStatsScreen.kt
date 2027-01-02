@@ -631,8 +631,10 @@ fun AdminStatsScreen(
   // Send Room ID & Pass Alert Dialog (Screenshot 1)
   val roomTarget = state.roomNotifyTournament ?: roomEditingTournament
   roomTarget?.let { target ->
-    val realCount = state.slotCountsByTournamentId[target.resolvedId()]?.toInt()
-      ?: target.resolvedJoinedCount()
+    val realCount = com.example.data.repository.TournamentRepository.findSlotCount(
+      state.slotCountsByTournamentId,
+      target.resolvedId(),
+    )?.toInt() ?: 0
     SendRoomIdAndNotifyDialog(
       tournament = target,
       realPlayerCount = realCount,
@@ -1329,7 +1331,10 @@ private fun AdminMatchesTabContent(
       items(filteredMatches, key = { it.id }) { tournament ->
         AdminTournamentCard(
           tournament = tournament,
-          filledSlots = state.slotCountsByTournamentId[tournament.id] ?: 0L,
+          filledSlots = com.example.data.repository.TournamentRepository.findSlotCount(
+            state.slotCountsByTournamentId,
+            tournament.resolvedId(),
+          ) ?: 0L,
           modeBannerUrls = state.modeBannerUrls,
           onOpenRoomEditor = { onOpenRoomEditor(tournament) },
           onToggleStatus = { onToggleStatus(tournament) },

@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -227,11 +229,11 @@ fun resolveTournamentDetailsState(
   }.sortedWith(
     compareBy<TournamentEntry>({ it.slot_number ?: Int.MAX_VALUE }, { it.created_at ?: "" }, { it.id })
   )
-  val isSyncingInitialSlots = isLoadingDetails && detailsError == null && mergedParticipants.isEmpty()
-  val joinedCount = if (detailsError == null) {
-    mergedParticipants.size
-  } else {
-    maxOf(mergedParticipants.size, fallbackSlotCount ?: tournament.resolvedJoinedCount())
+  val isSyncingInitialSlots = isLoadingDetails && detailsError == null && mergedParticipants.isEmpty() && fallbackSlotCount == null
+  val joinedCount = when {
+    detailsError != null -> maxOf(mergedParticipants.size, fallbackSlotCount ?: 0)
+    isLoadingDetails && mergedParticipants.isEmpty() -> fallbackSlotCount ?: 0
+    else -> mergedParticipants.size
   }
   val currentUserParticipant = if (liveCompleted) {
     matchedParticipant
@@ -1035,6 +1037,7 @@ fun ConfirmMatchEntryBottomSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .padding(horizontal = 18.dp, vertical = 20.dp)
         .testTag("confirm_match_entry_sheet"),
@@ -1089,19 +1092,31 @@ fun ConfirmMatchEntryBottomSheet(
 
       if (!errorMessage.isNullOrBlank()) {
         Surface(
-          shape = RoundedCornerShape(10.dp),
-          color = AmberContainer,
-          border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
+          shape = RoundedCornerShape(12.dp),
+          color = CoralCredential.copy(alpha = 0.14f),
+          border = BorderStroke(1.2.dp, DangerText.copy(alpha = 0.8f)),
           modifier = Modifier
             .fillMaxWidth()
             .testTag("confirm_join_error_banner"),
         ) {
-          Text(
-            text = errorMessage,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-            color = AmberWarm,
+          Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-          )
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = "JOIN FAILED",
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.6.sp,
+              ),
+              color = DangerText,
+            )
+            Text(
+              text = errorMessage,
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              color = Color.White,
+            )
+          }
         }
       }
 

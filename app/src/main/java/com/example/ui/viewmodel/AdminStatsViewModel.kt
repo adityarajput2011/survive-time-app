@@ -618,10 +618,13 @@ class AdminStatsViewModel(
       }
       when (val res = adminStatsRepository.fetchTournamentPlayers(tournament.id)) {
         is RepoResult.Success -> {
-          _uiState.update {
-            it.copy(
+          val tid = tournament.resolvedId()
+          _uiState.update { state ->
+            val updatedCounts = state.slotCountsByTournamentId
+              .filterKeys { !it.equals(tid, ignoreCase = true) } + (tid to res.data.size.toLong())
+            state.copy(
               viewingTournamentEntries = res.data,
-              slotCountsByTournamentId = it.slotCountsByTournamentId + (tournament.id to res.data.size.toLong()),
+              slotCountsByTournamentId = updatedCounts,
               isLoadingEntries = false,
             )
           }
@@ -660,8 +663,11 @@ class AdminStatsViewModel(
     onSuccess: () -> Unit = {},
   ) {
     if (!_uiState.value.isAdminUnlocked) return
-    val matchTitle = _uiState.value.tournaments.find { it.resolvedId() == tournamentId }?.title ?: "Tournament"
-    val realCount = _uiState.value.slotCountsByTournamentId[tournamentId]?.toInt() ?: 0
+    val matchTitle = _uiState.value.tournaments.find { it.resolvedId().equals(tournamentId, ignoreCase = true) }?.title ?: "Tournament"
+    val realCount = com.example.data.repository.TournamentRepository.findSlotCount(
+      _uiState.value.slotCountsByTournamentId,
+      tournamentId,
+    )?.toInt() ?: 0
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
       when (val res = adminStatsRepository.saveRoomAndNotify(

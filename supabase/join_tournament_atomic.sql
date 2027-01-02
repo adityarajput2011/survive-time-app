@@ -34,8 +34,12 @@ create index if not exists idx_tournament_participants_uid
 
 alter table public.tournament_participants enable row level security;
 grant select on public.tournament_participants to authenticated;
+revoke insert, delete on public.tournament_participants from anon, authenticated;
 
 drop policy if exists "tournament_participants_select_authenticated" on public.tournament_participants;
+drop policy if exists "tournament_participants_insert_self" on public.tournament_participants;
+drop policy if exists "tournament_participants_insert_authenticated" on public.tournament_participants;
+drop policy if exists "Users can join tournaments" on public.tournament_participants;
 create policy "tournament_participants_select_authenticated"
   on public.tournament_participants for select
   to authenticated
@@ -151,6 +155,9 @@ create policy "wallet_ledger_select_self_or_admin"
   using (user_id = auth.uid() or public.is_authorized_admin());
 
 -- 3. Atomic RPC: Validate -> Lock -> Enforce SLOT FULL -> Deduct Fee -> Insert tournament_participants & wallet_transactions
+drop function if exists public.join_tournament_atomic(uuid);
+drop function if exists public.join_tournament_atomic(uuid, integer);
+
 create or replace function public.join_tournament_atomic(
   p_tournament_id uuid,
   p_desired_slot integer default null
@@ -176,6 +183,8 @@ declare
   v_mode_label text;
   v_tx_title text;
   v_match_start timestamptz;
+  v_bucket text;
+  v_has_bucket boolean;
 begin
   if v_uid is null then
     raise exception 'Authentication required to join a tournament.';
@@ -282,77 +291,106 @@ begin
   );
   v_tx_title := 'Joined match : ' || v_mode_label;
   v_match_start := coalesce(v_tournament.starts_at, v_tournament.created_at, now());
+  v_bucket := case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end;
 
-  insert into public.wallet_transactions (
-    user_id,
-    direction,
-    type,
-    bucket,
-    amount,
-    balance_after,
-    title,
-    reason,
-    description,
-    tournament_id,
-    mode,
-    match_time,
-    created_by
-  ) values (
-    v_uid,
-    'debit',
-    'debit',
-    case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end,
-    v_fee,
-    v_new_total,
-    v_tx_title,
-    v_tx_title,
-    v_tx_title,
-    p_tournament_id,
-    v_mode_label,
-    v_match_start,
-    v_uid
-  );
+  select exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'wallet_transactions'
+      and column_name = 'bucket'
+  ) into v_has_bucket;
 
-  begin
+  if v_has_bucket then
+    insert into public.wallet_transactions (
+      user_id,
+      direction,
+      type,
+      bucket,
+      amount,
+      balance_after,
+      title,
+      reason,
+      description,
+      tournament_id,
+      mode,
+      match_time,
+      created_by
+    ) values (
+      v_uid,
+      'debit',
+      'debit',
+      v_bucket,
+      v_fee,
+      v_new_total,
+      v_tx_title,
+      v_tx_title,
+      v_tx_title,
+      p_tournament_id,
+      v_mode_label,
+      v_match_start,
+      v_uid
+    );
+  else
+    insert into public.wallet_transactions (
+      user_id,
+      direction,
+      type,
+      amount,
+      balance_after,
+      title,
+      reason,
+      description,
+      tournament_id,
+      mode,
+      match_time,
+      created_by
+    ) values (
+      v_uid,
+      'debit',
+      'debit',
+      v_fee,
+      v_new_total,
+      v_tx_title,
+      v_tx_title,
+      v_tx_title,
+      p_tournament_id,
+      v_mode_label,
+      v_match_start,
+      v_uid
+    );
+  end if;
+
+  if to_regclass('public.wallet_ledger') is not null then
     insert into public.wallet_ledger (
       user_id, direction, bucket, amount, balance_after, reason, created_by
     ) values (
       v_uid,
       'debit',
-      case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end,
+      v_bucket,
       v_fee,
       v_new_total,
       v_tx_title || ' [tid:' || p_tournament_id::text || ']',
       v_uid
     );
-  exception when undefined_table then
-    null;
-  end;
+  end if;
 
   insert into public.tournament_participants (
     tournament_id,
     user_id,
-    slot_number,
-    in_game_name,
-    free_fire_uid
+    slot_number
   ) values (
     p_tournament_id,
     v_uid,
-    v_slot,
-    v_profile.in_game_name,
-    v_profile.free_fire_uid
+    v_slot
   )
   returning * into v_participant;
 
-  begin
-    if to_regclass('public.tournament_entries') is not null then
-      insert into public.tournament_entries (tournament_id, user_id, slot_number)
-      values (p_tournament_id, v_uid, v_slot)
-      on conflict do nothing;
-    end if;
-  exception when undefined_table then
-    null;
-  end;
+  if to_regclass('public.tournament_entries') is not null then
+    insert into public.tournament_entries (tournament_id, user_id, slot_number)
+    values (p_tournament_id, v_uid, v_slot)
+    on conflict do nothing;
+  end if;
 
   if exists (
     select 1

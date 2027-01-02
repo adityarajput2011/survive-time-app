@@ -553,4 +553,74 @@ class JoinEntryFlowTest {
     assertEquals(singleRow, resolved.currentUserParticipant)
     assertFalse(resolved.isSyncingInitialSlots)
   }
+
+  @Test
+  fun slotCountHelpersDeduplicateAndIgnoreStaleTournamentFields() {
+    val tidLower = sampleTournamentUuid.lowercase()
+    val tidUpper = sampleTournamentUuid.uppercase()
+    val uidLower = sampleUserUuid.lowercase()
+    val uidUpper = sampleUserUuid.uppercase()
+
+    // Duplicate participant rows (e.g. merged from table + RPC or mixed case UUIDs) count as 1
+    val rows = listOf(
+      TournamentEntry(id = "e1", tournament_id = tidLower, user_id = uidLower, slot_number = 1),
+      TournamentEntry(id = "e2", tournament_id = tidUpper, user_id = uidUpper, slot_number = 1),
+      TournamentEntry(id = "e3", tournament_id = tidLower, user_id = "22222222-2222-4222-8222-222222222222", slot_number = 2),
+    )
+    val counts = TournamentRepository.countUniqueParticipantsByTournament(rows)
+    assertEquals(2L, counts[tidLower])
+    assertEquals(2L, TournamentRepository.findSlotCount(counts, tidUpper))
+    assertNull(TournamentRepository.findSlotCount(counts, "99999999-9999-4999-8999-999999999999"))
+
+    // Missing column detection handles PostgREST PGRST204 and Postgres 42703
+    assertTrue(TournamentRepository.isMissingColumnError(400, """{"code":"42703","message":"column tournament_participants.in_game_name does not exist"}"""))
+    assertTrue(TournamentRepository.isMissingColumnError(400, """{"code":"PGRST204","message":"Could not find the 'in_game_name' column"}"""))
+    assertFalse(TournamentRepository.isMissingColumnError(401, "42703 column does not exist"))
+
+    // Details state on error NEVER falls back to stale tournament.joined_slots
+    val staleTournament = Tournament(
+      id = tidLower,
+      title = "Lone Wolf 1v1",
+      mode = "Lone Wolf",
+      max_slots = 2,
+      joined_slots = 99,
+    )
+    val onErrorWithoutFallback = resolveTournamentDetailsState(
+      tournament = staleTournament,
+      participants = emptyList(),
+      candidateUserIds = listOf(uidLower),
+      isLoadingDetails = false,
+      detailsError = "Network error",
+      fallbackUserEntry = null,
+      fallbackSlotCount = null,
+    )
+    assertEquals(0, onErrorWithoutFallback.joinedCount)
+
+    // While loading with live fallbackSlotCount = 1 from list card, Details shows 1/2 immediately instead of flashing 0/2
+    val loadingWithListCount = resolveTournamentDetailsState(
+      tournament = staleTournament,
+      participants = emptyList(),
+      candidateUserIds = listOf(uidLower),
+      isLoadingDetails = true,
+      detailsError = null,
+      fallbackUserEntry = null,
+      fallbackSlotCount = 1,
+    )
+    assertEquals(1, loadingWithListCount.joinedCount)
+    assertEquals(1, loadingWithListCount.spotsLeft)
+    assertFalse(loadingWithListCount.isSyncingInitialSlots)
+  }
+
+  @Test
+  fun alreadyJoinedDetectionAndSlotParsingHandleP0001Messages() {
+    assertTrue(TournamentRepository.isAlreadyJoinedError("[P0001] Already joined this tournament (HTTP 400)"))
+    assertTrue(TournamentRepository.isAlreadyJoinedError("[P0001] You have already joined this tournament (Slot #2). (HTTP 400)"))
+    assertTrue(TournamentRepository.isAlreadyJoinedError("[23505] duplicate key value violates unique constraint"))
+    assertFalse(TournamentRepository.isAlreadyJoinedError("[P0001] Insufficient wallet balance. Available: ₹5, Entry Fee: ₹10."))
+    assertFalse(TournamentRepository.isAlreadyJoinedError("SLOT FULL (2/2 slots joined)"))
+
+    assertEquals(2, TournamentRepository.parseSlotFromAlreadyJoinedError("You have already joined this tournament (Slot #2)."))
+    assertEquals(1, TournamentRepository.parseSlotFromAlreadyJoinedError("Already joined slot 1"))
+    assertNull(TournamentRepository.parseSlotFromAlreadyJoinedError("Already joined this tournament"))
+  }
 }

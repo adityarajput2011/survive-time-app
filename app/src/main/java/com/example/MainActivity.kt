@@ -121,6 +121,7 @@ import com.example.ui.screens.MyMatchesScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.TournamentDetailsFullScreenDialog
 import com.example.ui.screens.WalletScreen
+import com.example.ui.theme.DangerText
 import com.example.ui.theme.DeepNeonBlue
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
@@ -439,6 +440,9 @@ fun SurviveTimeRoot(
         }
         is RealtimeEvent.ParticipantChanged -> {
           matchesViewModel.applyRealtimeEvent(event)
+          if (currentAdminUnlockedState) {
+            adminStatsViewModel.loadDashboard(silent = true)
+          }
         }
         is RealtimeEvent.ProfileChanged -> {
           val record = event.newRecord
@@ -997,7 +1001,10 @@ fun SurviveTimeRoot(
                 onSelectModeFilter = adminStatsViewModel::selectModeFilter,
                 onSelectDepositStatusFilter = adminStatsViewModel::selectDepositStatusFilter,
                 onSelectWithdrawStatusFilter = adminStatsViewModel::selectWithdrawStatusFilter,
-                onRefresh = { adminStatsViewModel.loadDashboard(silent = false, isManualRefresh = true) },
+                onRefresh = {
+                  adminStatsViewModel.loadDashboard(silent = false, isManualRefresh = true)
+                  matchesViewModel.refresh(silent = true)
+                },
                 onCreateTournament = { payload ->
                   adminStatsViewModel.createTournament(
                     title = payload.title,
@@ -1200,6 +1207,44 @@ fun SurviveTimeRoot(
     )
   }
 
+  LaunchedEffect(matchesState.actionMessage) {
+    val msg = matchesState.actionMessage?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+    snackbarHostState.showSnackbar(msg)
+    matchesViewModel.clearMessages()
+  }
+
+  val visibleMatchError = matchesState.errorMessage?.takeIf { it.isNotBlank() }
+  if (visibleMatchError != null && matchesState.confirmingJoinTournament == null) {
+    AlertDialog(
+      onDismissRequest = matchesViewModel::clearMessages,
+      containerColor = NeonSurface,
+      titleContentColor = DangerText,
+      textContentColor = Color.White,
+      title = {
+        Text(
+          text = "Action Failed",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Text(
+          text = visibleMatchError,
+          style = MaterialTheme.typography.bodySmall,
+          color = Color.White,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = matchesViewModel::clearMessages,
+          colors = ButtonDefaults.buttonColors(containerColor = DeepNeonBlue, contentColor = Color.White),
+          border = BorderStroke(1.dp, ElectricCyan),
+        ) {
+          Text("OK")
+        }
+      },
+    )
+  }
+
   val handleConfirmAndJoin = {
     matchesViewModel.joinTournamentFromConfirmSheet(
       walletBalance = authState.profile?.wallet_balance ?: 0.0,
@@ -1219,7 +1264,9 @@ fun SurviveTimeRoot(
           profileJob.await()
           walletJob.await()
         }
-        scope.launch { snackbarHostState.showSnackbar("Joined match! Added to My Matches.") }
+        if (currentAdminUnlockedState) {
+          adminStatsViewModel.loadDashboard(silent = true)
+        }
       },
     )
   }

@@ -26,10 +26,15 @@ class TournamentRepository(
 ) {
   companion object {
     const val PAGE_SIZE = 25
+    const val SLOT_COUNT_BATCH_SIZE = 25
+    const val PARTICIPANT_SELECT_SAFE = "id,tournament_id,user_id,slot_number,kills,rank,payout,created_at"
+    const val PARTICIPANT_SELECT_MINIMAL = "id,tournament_id,user_id,slot_number"
+    const val PARTICIPANT_SELECT_CORE = "tournament_id,user_id,slot_number"
 
     private val UUID_REGEX = Regex(
       "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     )
+    private val SLOT_NUMBER_REGEX = Regex("""slot\s*#?\s*(\d+)""", RegexOption.IGNORE_CASE)
 
     fun isValidUuid(value: String?): Boolean {
       val clean = value?.trim().orEmpty()
@@ -47,6 +52,47 @@ class TournamentRepository(
         fallbackId,
       ).map { it.trim() }.filter { it.isNotEmpty() }
       return candidates.firstOrNull { isValidUuid(it) }
+    }
+
+    fun findSlotCount(map: Map<String, Long>, tournamentId: String): Long? {
+      val cleanId = tournamentId.trim()
+      if (cleanId.isEmpty()) return null
+      return map[cleanId]
+        ?: map.entries.firstOrNull { it.key.trim().equals(cleanId, ignoreCase = true) }?.value
+    }
+
+    fun countUniqueParticipantsByTournament(rows: List<TournamentEntry>): Map<String, Long> {
+      val uniqueKeysByTournament = linkedMapOf<String, LinkedHashSet<String>>()
+      rows.forEachIndexed { index, row ->
+        val tidLower = row.tournament_id.trim().lowercase()
+        if (tidLower.isEmpty()) return@forEachIndexed
+        val participantKey = row.resolvedUserId().trim().lowercase()
+          .ifBlank { row.id.trim().lowercase() }
+          .ifBlank { row.slot_number?.let { "slot_$it" } ?: "idx_$index" }
+        uniqueKeysByTournament.getOrPut(tidLower) { linkedSetOf() }.add(participantKey)
+      }
+      return uniqueKeysByTournament.mapValues { it.value.size.toLong() }
+    }
+
+    fun isMissingColumnError(httpCode: Int, message: String): Boolean {
+      if (httpCode != 400 && httpCode != 404) return false
+      val lower = message.lowercase()
+      return lower.contains("42703") ||
+        lower.contains("pgrst204") ||
+        (lower.contains("column") && (lower.contains("does not exist") || lower.contains("could not find")))
+    }
+
+    fun isAlreadyJoinedError(message: String): Boolean {
+      val lower = message.lowercase()
+      return lower.contains("already joined") ||
+        lower.contains("already enrolled") ||
+        lower.contains("23505") ||
+        lower.contains("duplicate key") ||
+        (lower.contains("p0001") && (lower.contains("joined") || lower.contains("slot") || lower.contains("duplicate")))
+    }
+
+    fun parseSlotFromAlreadyJoinedError(message: String): Int? {
+      return SLOT_NUMBER_REGEX.find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private fun Map<*, *>.str(key: String): String? {
@@ -312,18 +358,72 @@ class TournamentRepository(
     }
 
     return authRepository.executeAuthenticated {
-      val primaryRes = client.restApi.getUserParticipants(userIdFilter = userFilter)
-      if (primaryRes.isSuccessful) {
-        return@executeAuthenticated RepoResult.Success(primaryRes.body().orEmpty())
+      var primaryRes = client.restApi.getUserParticipants(
+        userIdFilter = userFilter,
+        select = PARTICIPANT_SELECT_SAFE,
+      )
+      if (!primaryRes.isSuccessful) {
+        val err = client.parseRawRpcError(primaryRes, "")
+        if (isMissingColumnError(primaryRes.code(), "${err.code} ${err.message}")) {
+          runCatching {
+            android.util.Log.w("TournamentRepository", "fetchUserEntries retrying with PARTICIPANT_SELECT_MINIMAL after: ${err.formatted}")
+          }
+          primaryRes = client.restApi.getUserParticipants(
+            userIdFilter = userFilter,
+            select = PARTICIPANT_SELECT_MINIMAL,
+          )
+        }
+        if (!primaryRes.isSuccessful) {
+          val minErr = client.parseRawRpcError(primaryRes, "")
+          if (isMissingColumnError(primaryRes.code(), "${minErr.code} ${minErr.message}")) {
+            runCatching {
+              android.util.Log.w("TournamentRepository", "fetchUserEntries retrying with PARTICIPANT_SELECT_CORE after: ${minErr.formatted}")
+            }
+            primaryRes = client.restApi.getUserParticipants(
+              userIdFilter = userFilter,
+              select = PARTICIPANT_SELECT_CORE,
+            )
+          }
+        }
       }
+
+      if (primaryRes.isSuccessful) {
+        val rows = primaryRes.body().orEmpty().map { row ->
+          val resolvedUid = row.resolvedUserId().ifBlank { candidateIds.first() }
+          val cleanTid = row.tournament_id.trim()
+          row.copy(
+            tournament_id = cleanTid,
+            user_id = resolvedUid,
+            id = row.id.ifBlank { "${cleanTid}_${resolvedUid}_${row.slot_number ?: 0}" },
+          )
+        }
+        runCatching {
+          android.util.Log.d(
+            "TournamentRepository",
+            "fetchUserEntries tournament_participants HTTP ${primaryRes.code()} filter=$userFilter rows=${rows.size}"
+          )
+        }
+        return@executeAuthenticated RepoResult.Success(rows)
+      }
+
       val primaryErr = client.parseRawRpcError(primaryRes, "Failed to load your joined matches.")
+      runCatching {
+        android.util.Log.e(
+          "TournamentRepository",
+          "fetchUserEntries tournament_participants failed filter=$userFilter: ${primaryErr.formatted}"
+        )
+      }
       if (isMissingRelationError(primaryRes.code(), "${primaryErr.code} ${primaryErr.message}")) {
         val legacyRes = client.restApi.getUserEntries(userIdFilter = userFilter)
         if (legacyRes.isSuccessful) {
           return@executeAuthenticated RepoResult.Success(legacyRes.body().orEmpty())
         }
+        val legacyErr = client.parseRawRpcError(legacyRes, "Failed to load your match entries.")
+        runCatching {
+          android.util.Log.e("TournamentRepository", "fetchUserEntries legacy tournament_entries failed: ${legacyErr.formatted}")
+        }
         return@executeAuthenticated RepoResult.Error(
-          message = client.parseErrorMessage(legacyRes, "Failed to load your match entries."),
+          message = legacyErr.message.ifBlank { "Failed to load your match entries." },
           isUnauthorized = legacyRes.code() == 401,
         )
       }
@@ -331,6 +431,70 @@ class TournamentRepository(
         message = primaryErr.message.ifBlank { "Failed to load your match entries." },
         isUnauthorized = primaryRes.code() == 401,
       )
+    }
+  }
+
+  /**
+   * Reads participant rows via the SECURITY DEFINER `get_tournament_participants` RPC
+   * for a known list of tournaments. Used as a fallback when direct table SELECT is
+   * blocked by RLS or fails so Joined status, slot counts, and My Matches stay accurate.
+   */
+  suspend fun fetchParticipantsViaRpcForIds(
+    tournamentIds: List<String>,
+  ): RepoResult<Map<String, List<TournamentEntry>>> {
+    val cleanIds = tournamentIds.map { it.trim() }.filter { isValidUuid(it) }.distinctBy { it.lowercase() }
+    if (cleanIds.isEmpty()) return RepoResult.Success(emptyMap())
+    return authRepository.executeAuthenticated {
+      val resultMap = linkedMapOf<String, List<TournamentEntry>>()
+      var anySucceeded = false
+      var lastError: String? = null
+      var anyUnauthorized = false
+
+      coroutineScope {
+        val jobs = cleanIds.map { tid ->
+          async {
+            val res = runCatching {
+              client.restApi.getTournamentParticipants(
+                GetTournamentParticipantsRpcRequest(p_tournament_id = tid)
+              )
+            }.getOrNull()
+            tid to res
+          }
+        }
+        for (job in jobs) {
+          val (tid, res) = job.await()
+          if (res != null && res.isSuccessful) {
+            anySucceeded = true
+            val normalizedRows = res.body().orEmpty().map { row ->
+              val resolvedUid = row.resolvedUserId()
+              row.copy(
+                tournament_id = row.tournament_id.trim().ifBlank { tid },
+                id = row.id.ifBlank { "${tid}_${resolvedUid}_${row.slot_number ?: 0}" },
+              )
+            }
+            resultMap[tid] = normalizedRows
+          } else if (res != null) {
+            val err = client.parseRawRpcError(res, "Failed to load participants via RPC.")
+            if (res.code() == 401) anyUnauthorized = true
+            lastError = err.message
+            runCatching {
+              android.util.Log.e(
+                "TournamentRepository",
+                "get_tournament_participants RPC failed for tid=$tid: ${err.formatted}"
+              )
+            }
+          }
+        }
+      }
+
+      if (anySucceeded) {
+        RepoResult.Success(resultMap)
+      } else {
+        RepoResult.Error(
+          message = lastError ?: "Failed to load participants via RPC.",
+          isUnauthorized = anyUnauthorized,
+        )
+      }
     }
   }
 
@@ -379,11 +543,38 @@ class TournamentRepository(
     return authRepository.executeAuthenticated {
       val (tableRes, rpcRes) = coroutineScope {
         val tableJob = async {
-          client.restApi.getTournamentParticipantsTable(
+          var primary = client.restApi.getTournamentParticipantsTable(
             tournamentIdFilter = "eq.$cleanTournamentId",
-            select = "user_id,slot_number,in_game_name",
+            select = PARTICIPANT_SELECT_SAFE,
             order = "slot_number.asc",
           )
+          if (!primary.isSuccessful) {
+            val err = client.parseRawRpcError(primary, "")
+            if (isMissingColumnError(primary.code(), "${err.code} ${err.message}")) {
+              runCatching {
+                android.util.Log.w("TournamentRepository", "fetchTournamentEntries retrying minimal select for tid=$cleanTournamentId: ${err.formatted}")
+              }
+              primary = client.restApi.getTournamentParticipantsTable(
+                tournamentIdFilter = "eq.$cleanTournamentId",
+                select = PARTICIPANT_SELECT_MINIMAL,
+                order = "slot_number.asc",
+              )
+            }
+          }
+          if (!primary.isSuccessful) {
+            val err = client.parseRawRpcError(primary, "")
+            if (isMissingColumnError(primary.code(), "${err.code} ${err.message}")) {
+              runCatching {
+                android.util.Log.w("TournamentRepository", "fetchTournamentEntries retrying core select for tid=$cleanTournamentId: ${err.formatted}")
+              }
+              primary = client.restApi.getTournamentParticipantsTable(
+                tournamentIdFilter = "eq.$cleanTournamentId",
+                select = PARTICIPANT_SELECT_CORE,
+                order = "slot_number.asc",
+              )
+            }
+          }
+          primary
         }
         val rpcJob = async {
           runCatching {
@@ -395,7 +586,41 @@ class TournamentRepository(
         tableJob.await() to rpcJob.await()
       }
 
-      val rpcRows = if (rpcRes != null && rpcRes.isSuccessful) rpcRes.body().orEmpty() else emptyList()
+      if (!tableRes.isSuccessful) {
+        val tErr = client.parseRawRpcError(tableRes, "")
+        runCatching {
+          android.util.Log.e(
+            "TournamentRepository",
+            "fetchTournamentEntries table SELECT failed tid=$cleanTournamentId: ${tErr.formatted}"
+          )
+        }
+      }
+      if (rpcRes != null && !rpcRes.isSuccessful) {
+        val rErr = client.parseRawRpcError(rpcRes, "")
+        runCatching {
+          android.util.Log.e(
+            "TournamentRepository",
+            "fetchTournamentEntries RPC failed tid=$cleanTournamentId: ${rErr.formatted}"
+          )
+        }
+      }
+      val rpcRows = if (rpcRes != null && rpcRes.isSuccessful) {
+        rpcRes.body().orEmpty().map { row ->
+          val resolvedUid = row.resolvedUserId()
+          row.copy(
+            tournament_id = row.tournament_id.trim().ifBlank { cleanTournamentId },
+            id = row.id.ifBlank { "${cleanTournamentId}_${resolvedUid}_${row.slot_number ?: 0}" },
+          )
+        }
+      } else {
+        emptyList()
+      }
+      runCatching {
+        android.util.Log.d(
+          "TournamentRepository",
+          "fetchTournamentEntries tid=$cleanTournamentId tableOk=${tableRes.isSuccessful} tableRows=${tableRes.body()?.size ?: 0} rpcOk=${rpcRes?.isSuccessful == true} rpcRows=${rpcRows.size}"
+        )
+      }
 
       if (tableRes.isSuccessful) {
         val tableRows = tableRes.body().orEmpty().map { row ->
@@ -438,19 +663,7 @@ class TournamentRepository(
         tableRows.forEach(::mergeIntoMap)
         rpcRows.forEach(::mergeIntoMap)
 
-        val baseRows = if (combinedMap.isNotEmpty()) {
-          combinedMap.values.toList()
-        } else {
-          // Check legacy tournament_entries only if tournament_participants + RPC returned 0 rows
-          runCatching {
-            val legacyRes = client.restApi.getTournamentEntries(
-              tournamentIdFilter = "eq.$cleanTournamentId",
-              select = "id,tournament_id,user_id,slot_number,kills,rank,payout,created_at,in_game_name",
-            )
-            if (legacyRes.isSuccessful) legacyRes.body().orEmpty() else emptyList()
-          }.getOrDefault(emptyList())
-        }
-        val enriched = enrichMissingParticipantProfiles(baseRows).map {
+        val enriched = enrichMissingParticipantProfiles(combinedMap.values.toList()).map {
           it.copy(free_fire_uid = null, phone = null)
         }
         return@executeAuthenticated RepoResult.Success(sortParticipantsBySlot(enriched))
@@ -467,7 +680,7 @@ class TournamentRepository(
       if (isMissingRelationError(tableRes.code(), "${tableErr.code} ${tableErr.message}")) {
         val fallbackResponse = client.restApi.getTournamentEntries(
           tournamentIdFilter = "eq.$cleanTournamentId",
-          select = "id,tournament_id,user_id,slot_number,kills,rank,payout,created_at,in_game_name",
+          select = PARTICIPANT_SELECT_SAFE,
         )
         if (fallbackResponse.isSuccessful) {
           val enriched = enrichMissingParticipantProfiles(fallbackResponse.body().orEmpty()).map {
@@ -489,48 +702,111 @@ class TournamentRepository(
   }
 
   suspend fun fetchJoinedCountsByTournamentIds(tournamentIds: List<String>): RepoResult<Map<String, Long>> {
-    val cleanIds = tournamentIds.map { it.trim() }.filter { isValidUuid(it) }.distinct()
+    val cleanIds = tournamentIds.map { it.trim() }.filter { isValidUuid(it) }.distinctBy { it.lowercase() }
     if (cleanIds.isEmpty()) return RepoResult.Success(emptyMap())
-    val filter = "in.(${cleanIds.joinToString(",")})"
     return authRepository.executeAuthenticated {
-      val primaryRes = client.restApi.getTournamentParticipantsForIds(tournamentIdInFilter = filter)
-      if (primaryRes.isSuccessful) {
-        val primaryRows = primaryRes.body().orEmpty()
-        val effectiveRows = if (primaryRows.isNotEmpty()) {
-          primaryRows
-        } else {
-          runCatching {
-            val legacyRes = client.restApi.getTournamentEntriesForIds(tournamentIdInFilter = filter)
-            if (legacyRes.isSuccessful) legacyRes.body().orEmpty() else emptyList()
-          }.getOrDefault(emptyList())
+      val collectedRows = mutableListOf<TournamentEntry>()
+      var sawMissingRelation = false
+      var anyPrimarySucceeded = false
+      var firstErrorMsg = ""
+      var anyUnauthorized = false
+
+      val chunks = cleanIds.chunked(SLOT_COUNT_BATCH_SIZE)
+      for (chunk in chunks) {
+        val filter = "in.(${chunk.joinToString(",")})"
+        var primaryRes = client.restApi.getTournamentParticipantsForIds(
+          tournamentIdInFilter = filter,
+          select = PARTICIPANT_SELECT_MINIMAL,
+        )
+        if (!primaryRes.isSuccessful) {
+          val err = client.parseRawRpcError(primaryRes, "")
+          if (isMissingColumnError(primaryRes.code(), "${err.code} ${err.message}")) {
+            runCatching {
+              android.util.Log.w("TournamentRepository", "fetchJoinedCounts retrying with PARTICIPANT_SELECT_CORE: ${err.formatted}")
+            }
+            primaryRes = client.restApi.getTournamentParticipantsForIds(
+              tournamentIdInFilter = filter,
+              select = PARTICIPANT_SELECT_CORE,
+            )
+          }
         }
-        val grouped = effectiveRows
-          .map { it.tournament_id.trim() }
-          .filter { it.isNotEmpty() }
-          .groupingBy { it }
-          .eachCount()
-          .mapValues { it.value.toLong() }
-        val fullMap = cleanIds.associateWith { id -> grouped[id] ?: 0L }
+        if (primaryRes.isSuccessful) {
+          anyPrimarySucceeded = true
+          collectedRows.addAll(primaryRes.body().orEmpty())
+        } else {
+          val err = client.parseRawRpcError(primaryRes, "")
+          runCatching {
+            android.util.Log.e(
+              "TournamentRepository",
+              "fetchJoinedCounts table SELECT failed for ${chunk.size} ids: ${err.formatted}"
+            )
+          }
+          if (primaryRes.code() == 401) anyUnauthorized = true
+          if (firstErrorMsg.isBlank()) firstErrorMsg = err.message
+          if (isMissingRelationError(primaryRes.code(), "${err.code} ${err.message}")) {
+            sawMissingRelation = true
+            break
+          }
+        }
+      }
+
+      if (anyPrimarySucceeded && !sawMissingRelation) {
+        val countsByLower = countUniqueParticipantsByTournament(collectedRows)
+        runCatching {
+          android.util.Log.d(
+            "TournamentRepository",
+            "fetchJoinedCounts tournament_participants ids=${cleanIds.size} rows=${collectedRows.size}"
+          )
+        }
+        val fullMap = cleanIds.associateWith { id -> countsByLower[id.lowercase()] ?: 0L }
         return@executeAuthenticated RepoResult.Success(fullMap)
       }
 
-      val err = client.parseRawRpcError(primaryRes, "")
-      if (isMissingRelationError(primaryRes.code(), "${err.code} ${err.message}")) {
-        val legacyRes = client.restApi.getTournamentEntriesForIds(tournamentIdInFilter = filter)
-        if (legacyRes.isSuccessful) {
-          val grouped = legacyRes.body().orEmpty()
-            .map { it.tournament_id.trim() }
-            .filter { it.isNotEmpty() }
-            .groupingBy { it }
-            .eachCount()
-            .mapValues { it.value.toLong() }
-          return@executeAuthenticated RepoResult.Success(cleanIds.associateWith { id -> grouped[id] ?: 0L })
+      if (!sawMissingRelation) {
+        // Fallback to SECURITY DEFINER RPC when direct SELECT on tournament_participants fails (e.g. RLS).
+        val rpcRows = mutableListOf<TournamentEntry>()
+        var anyRpcOk = false
+        for (tid in cleanIds) {
+          val rpcRes = runCatching {
+            client.restApi.getTournamentParticipants(GetTournamentParticipantsRpcRequest(p_tournament_id = tid))
+          }.getOrNull()
+          if (rpcRes != null && rpcRes.isSuccessful) {
+            anyRpcOk = true
+            rpcRows.addAll(
+              rpcRes.body().orEmpty().map { it.copy(tournament_id = it.tournament_id.trim().ifBlank { tid }) }
+            )
+          }
+        }
+        if (anyRpcOk) {
+          val countsByLower = countUniqueParticipantsByTournament(rpcRows)
+          return@executeAuthenticated RepoResult.Success(
+            cleanIds.associateWith { id -> countsByLower[id.lowercase()] ?: 0L }
+          )
+        }
+      }
+
+      if (sawMissingRelation) {
+        val legacyRows = mutableListOf<TournamentEntry>()
+        var anyLegacySucceeded = false
+        for (chunk in chunks) {
+          val filter = "in.(${chunk.joinToString(",")})"
+          val legacyRes = client.restApi.getTournamentEntriesForIds(tournamentIdInFilter = filter)
+          if (legacyRes.isSuccessful) {
+            anyLegacySucceeded = true
+            legacyRows.addAll(legacyRes.body().orEmpty())
+          }
+        }
+        if (anyLegacySucceeded) {
+          val countsByLower = countUniqueParticipantsByTournament(legacyRows)
+          return@executeAuthenticated RepoResult.Success(
+            cleanIds.associateWith { id -> countsByLower[id.lowercase()] ?: 0L }
+          )
         }
       }
 
       RepoResult.Error(
-        message = err.message.ifBlank { "Failed to count tournament participants." },
-        isUnauthorized = primaryRes.code() == 401,
+        message = firstErrorMsg.ifBlank { "Failed to count tournament participants." },
+        isUnauthorized = anyUnauthorized,
       )
     }
   }
@@ -592,6 +868,12 @@ class TournamentRepository(
     }
 
     return authRepository.executeAuthenticated {
+      runCatching {
+        android.util.Log.d(
+          "TournamentRepository",
+          "join_tournament_atomic request: tournament_id=$cleanTournamentId user_id=$cleanUserId desired_slot=$slotNumber"
+        )
+      }
       var rpcResponse = client.restApi.joinTournamentAtomic(
         JoinTournamentAtomicRpcRequest(
           p_tournament_id = cleanTournamentId,
@@ -601,11 +883,17 @@ class TournamentRepository(
 
       // Support RPC deployments that define only `join_tournament_atomic(p_tournament_id uuid)`
       if (!rpcResponse.isSuccessful && slotNumber != null) {
-        val initialErr = client.parseRawRpcError(rpcResponse, "")
+        val initialErr = client.parseRawRpcError(rpcResponse, "Unable to join this match.")
         val signatureMismatch = initialErr.httpStatus == 404 ||
           initialErr.code.equals("PGRST202", ignoreCase = true) ||
           initialErr.message.contains("could not find the function", ignoreCase = true)
         if (signatureMismatch) {
+          runCatching {
+            android.util.Log.w(
+              "TournamentRepository",
+              "join_tournament_atomic retrying without p_desired_slot after: ${initialErr.formatted}"
+            )
+          }
           rpcResponse = client.restApi.joinTournamentAtomic(
             JoinTournamentAtomicRpcRequest(
               p_tournament_id = cleanTournamentId,
@@ -615,7 +903,11 @@ class TournamentRepository(
         } else {
           val codeLabel = initialErr.code?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
           val detailsLabel = initialErr.details?.takeIf { it.isNotBlank() && it != initialErr.message }?.let { " ($it)" }.orEmpty()
-          val exactError = "${codeLabel}${initialErr.message}${detailsLabel} (HTTP ${initialErr.httpStatus})"
+          val hintLabel = initialErr.hint?.takeIf { it.isNotBlank() }?.let { " — Hint: $it" }.orEmpty()
+          val exactError = "${codeLabel}${initialErr.message}${detailsLabel}${hintLabel} (HTTP ${initialErr.httpStatus})"
+          runCatching {
+            android.util.Log.e("TournamentRepository", "join_tournament_atomic failed: ${initialErr.formatted}")
+          }
           return@executeAuthenticated RepoResult.Error(
             message = exactError,
             isUnauthorized = initialErr.httpStatus == 401,
@@ -624,29 +916,54 @@ class TournamentRepository(
       }
 
       if (rpcResponse.isSuccessful) {
-        val rawBody = rpcResponse.body()?.string().orEmpty()
-        return@executeAuthenticated parseJoinTournamentRpcPayload(
+        val rawBody = try {
+          rpcResponse.body()?.string().orEmpty()
+        } catch (e: Exception) {
+          val msg = "Failed to read join response: ${e.localizedMessage ?: "unexpected stream error"}"
+          runCatching { android.util.Log.e("TournamentRepository", msg, e) }
+          return@executeAuthenticated RepoResult.Error(msg)
+        }
+        runCatching {
+          android.util.Log.d(
+            "TournamentRepository",
+            "join_tournament_atomic HTTP ${rpcResponse.code()} body=${rawBody.take(500)}"
+          )
+        }
+        val parsedResult = parseJoinTournamentRpcPayload(
           moshi = client.moshi,
           rawJson = rawBody,
           tournamentId = cleanTournamentId,
           userId = cleanUserId,
           fallbackSlot = slotNumber,
         )
+        if (parsedResult is RepoResult.Error) {
+          runCatching {
+            android.util.Log.e("TournamentRepository", "join_tournament_atomic payload error: ${parsedResult.message}")
+          }
+        }
+        return@executeAuthenticated parsedResult
       }
 
       val parsed = client.parseRawRpcError(rpcResponse, "Unable to join this match.")
+      runCatching {
+        android.util.Log.e("TournamentRepository", "join_tournament_atomic failed: ${parsed.formatted}")
+      }
       val codeLabel = parsed.code?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
       val detailsLabel = parsed.details?.takeIf { it.isNotBlank() && it != parsed.message }?.let { " ($it)" }.orEmpty()
-      val exactError = "${codeLabel}${parsed.message}${detailsLabel} (HTTP ${parsed.httpStatus})"
+      val hintLabel = parsed.hint?.takeIf { it.isNotBlank() }?.let { " — Hint: $it" }.orEmpty()
+      val exactError = "${codeLabel}${parsed.message}${detailsLabel}${hintLabel} (HTTP ${parsed.httpStatus})"
 
       val isMissingRpc = parsed.httpStatus == 404 ||
         parsed.code.equals("PGRST202", ignoreCase = true) ||
         parsed.message.contains("could not find the function", ignoreCase = true)
+      val isRlsBlocked = parsed.code.equals("42501", ignoreCase = true) ||
+        parsed.message.contains("row-level security", ignoreCase = true) ||
+        parsed.message.contains("permission denied", ignoreCase = true)
 
-      val message = if (isMissingRpc) {
-        "$exactError — Run supabase/join_tournament_atomic.sql in Supabase SQL Editor."
-      } else {
-        exactError
+      val message = when {
+        isMissingRpc -> "$exactError — Run supabase/join_tournament_atomic.sql in Supabase SQL Editor."
+        isRlsBlocked -> "$exactError — Ensure join_tournament_atomic is SECURITY DEFINER and granted to authenticated."
+        else -> exactError
       }
 
       RepoResult.Error(

@@ -280,7 +280,7 @@ fun MatchesScreen(
             ?: state.userEntriesByTournamentId.entries.firstOrNull { it.key.trim().equals(tid, ignoreCase = true) }?.value
           val rawSlots = (state.slotCountsByTournamentId[tid]
             ?: state.slotCountsByTournamentId.entries.firstOrNull { it.key.trim().equals(tid, ignoreCase = true) }?.value)?.toInt()
-            ?: tournament.resolvedJoinedCount()
+            ?: 0
           val filledSlots = maxOf(rawSlots, if (userEntry != null) 1 else 0)
           TournamentMatchCard(
             tournament = tournament,

@@ -10,6 +10,7 @@ import com.example.data.model.AdminRemoveLeaderboardRpcRequest
 import com.example.data.model.BannedPhone
 import com.example.data.model.BannedPhoneInsertRequest
 import com.example.data.model.ClearOldTransactionsRpcRequest
+import com.example.data.model.GetTournamentParticipantsRpcRequest
 import com.example.data.model.ModeBannerUpsertRequest
 import com.example.data.model.Notice
 import com.example.data.model.NoticeInsertRequest
@@ -242,31 +243,78 @@ class AdminStatsRepository(
         val tournaments = sortTournamentsChronologically(
           tournamentsRes.body().orEmpty().filterNot { it.status.trim().equals("archived", ignoreCase = true) }
         )
-        val targetIds = tournaments.take(40).mapNotNull { t ->
+        val targetIds = tournaments.mapNotNull { t ->
           t.resolvedId().takeIf { TournamentRepository.isValidUuid(it) }
-        }
+        }.distinctBy { it.lowercase() }
         val slotCounts: Map<String, Long> = if (targetIds.isEmpty()) {
           emptyMap()
         } else {
-          val filter = "in.(${targetIds.joinToString(",")})"
-          val primaryBatch = runCatching {
-            client.restApi.getTournamentParticipantsForIds(tournamentIdInFilter = filter)
-          }.getOrNull()
-          val rows = when {
-            primaryBatch != null && primaryBatch.isSuccessful -> primaryBatch.body().orEmpty()
-            else -> {
+          val allParticipantRows = mutableListOf<TournamentEntry>()
+          if (allEntriesRes != null && allEntriesRes.isSuccessful) {
+            allParticipantRows.addAll(allEntriesRes.body().orEmpty())
+          }
+          var sawMissingRelation = false
+          val chunks = targetIds.chunked(TournamentRepository.SLOT_COUNT_BATCH_SIZE)
+          for (chunk in chunks) {
+            val filter = "in.(${chunk.joinToString(",")})"
+            var primaryBatch = runCatching {
+              client.restApi.getTournamentParticipantsForIds(
+                tournamentIdInFilter = filter,
+                select = TournamentRepository.PARTICIPANT_SELECT_MINIMAL,
+              )
+            }.getOrNull()
+            if (primaryBatch != null && !primaryBatch.isSuccessful) {
+              val err = client.parseRawRpcError(primaryBatch, "")
+              if (TournamentRepository.isMissingColumnError(primaryBatch.code(), "${err.code} ${err.message}")) {
+                primaryBatch = runCatching {
+                  client.restApi.getTournamentParticipantsForIds(
+                    tournamentIdInFilter = filter,
+                    select = TournamentRepository.PARTICIPANT_SELECT_CORE,
+                  )
+                }.getOrNull()
+              }
+            }
+            if (primaryBatch != null && primaryBatch.isSuccessful) {
+              allParticipantRows.addAll(primaryBatch.body().orEmpty())
+            } else if (primaryBatch != null) {
+              val err = client.parseRawRpcError(primaryBatch, "")
+              runCatching {
+                android.util.Log.e(
+                  "AdminStatsRepository",
+                  "fetchAdminDashboard participant SELECT failed for ${chunk.size} ids: ${err.formatted}"
+                )
+              }
+              if (err.code.equals("42P01", ignoreCase = true) ||
+                err.code.equals("PGRST205", ignoreCase = true) ||
+                err.message.contains("does not exist", ignoreCase = true)
+              ) {
+                sawMissingRelation = true
+                break
+              }
+            }
+          }
+          if (sawMissingRelation) {
+            val legacyRows = mutableListOf<TournamentEntry>()
+            for (chunk in chunks) {
+              val filter = "in.(${chunk.joinToString(",")})"
               val legacyBatch = runCatching {
                 client.restApi.getTournamentEntriesForIds(tournamentIdInFilter = filter)
               }.getOrNull()
-              if (legacyBatch != null && legacyBatch.isSuccessful) legacyBatch.body().orEmpty() else emptyList()
+              if (legacyBatch != null && legacyBatch.isSuccessful) {
+                legacyRows.addAll(legacyBatch.body().orEmpty())
+              }
+            }
+            allParticipantRows.addAll(legacyRows)
+          }
+          val countsByLower = TournamentRepository.countUniqueParticipantsByTournament(allParticipantRows)
+          buildMap {
+            tournaments.forEach { t ->
+              val rid = t.resolvedId()
+              val count = countsByLower[rid.lowercase()] ?: 0L
+              if (rid.isNotBlank()) put(rid, count)
+              if (t.id.isNotBlank() && t.id != rid) put(t.id, count)
             }
           }
-          val grouped = rows.map { it.tournament_id.trim() }
-            .filter { it.isNotEmpty() }
-            .groupingBy { it }
-            .eachCount()
-            .mapValues { it.value.toLong() }
-          targetIds.associateWith { id -> grouped[id] ?: 0L }
         }
 
         val exactCount = if (countRes.isSuccessful) client.parseContentRangeTotal(countRes) else null
@@ -405,10 +453,60 @@ class AdminStatsRepository(
     }
     return authRepository.executeAuthenticated {
       val primary = runCatching {
-        client.restApi.getTournamentParticipantsTable(tournamentIdFilter = "eq.$cleanId")
+        val safeRes = client.restApi.getTournamentParticipantsTable(
+          tournamentIdFilter = "eq.$cleanId",
+          select = TournamentRepository.PARTICIPANT_SELECT_SAFE,
+        )
+        if (safeRes.isSuccessful) {
+          safeRes
+        } else {
+          val err = client.parseRawRpcError(safeRes, "")
+          if (TournamentRepository.isMissingColumnError(safeRes.code(), "${err.code} ${err.message}")) {
+            client.restApi.getTournamentParticipantsTable(
+              tournamentIdFilter = "eq.$cleanId",
+              select = TournamentRepository.PARTICIPANT_SELECT_MINIMAL,
+            )
+          } else {
+            safeRes
+          }
+        }
       }.getOrNull()
-      val rawList = if (primary != null && primary.isSuccessful) {
-        primary.body().orEmpty()
+      val rpcRes = runCatching {
+        client.restApi.getTournamentParticipants(
+          GetTournamentParticipantsRpcRequest(p_tournament_id = cleanId)
+        )
+      }.getOrNull()
+
+      val combinedMap = linkedMapOf<String, TournamentEntry>()
+      fun merge(row: TournamentEntry) {
+        val key = row.resolvedUserId().trim().lowercase()
+          .ifBlank { row.id.trim().lowercase() }
+          .ifBlank { "slot_${row.slot_number ?: combinedMap.size}" }
+        val existing = combinedMap[key]
+        combinedMap[key] = if (existing == null) {
+          row
+        } else {
+          existing.copy(
+            id = existing.id.ifBlank { row.id },
+            user_id = existing.user_id.ifBlank { row.user_id },
+            slot_number = existing.slot_number ?: row.slot_number,
+            kills = existing.kills ?: row.kills,
+            rank = existing.rank ?: row.rank,
+            payout = existing.payout ?: row.payout,
+            created_at = existing.created_at ?: row.created_at,
+            in_game_name = existing.in_game_name?.takeIf { it.isNotBlank() } ?: row.in_game_name,
+            phone = existing.phone ?: row.phone,
+            free_fire_uid = existing.free_fire_uid ?: row.free_fire_uid,
+          )
+        }
+      }
+
+      val primarySucceeded = primary != null && primary.isSuccessful
+      val rpcSucceeded = rpcRes != null && rpcRes.isSuccessful
+      val rawList = if (primarySucceeded || rpcSucceeded) {
+        if (primarySucceeded) primary!!.body().orEmpty().forEach(::merge)
+        if (rpcSucceeded) rpcRes!!.body().orEmpty().forEach(::merge)
+        combinedMap.values.toList()
       } else {
         val legacy = client.restApi.getTournamentEntries(tournamentIdFilter = "eq.$cleanId")
         if (!legacy.isSuccessful) {
@@ -420,16 +518,16 @@ class AdminStatsRepository(
         legacy.body().orEmpty()
       }
 
-      val userIds = rawList.mapNotNull { it.user_id?.trim() }.filter { it.isNotEmpty() }.distinct()
+      val userIds = rawList.map { it.resolvedUserId().trim() }.filter { it.isNotEmpty() }.distinct()
       val profilesMap = if (userIds.isNotEmpty()) {
         runCatching {
           val profRes = client.restApi.getAllProfiles(limit = 100)
-          if (profRes.isSuccessful) profRes.body().orEmpty().associateBy { it.id } else emptyMap()
+          if (profRes.isSuccessful) profRes.body().orEmpty().associateBy { it.id.trim().lowercase() } else emptyMap()
         }.getOrDefault(emptyMap())
       } else emptyMap()
 
       val enriched = rawList.map { entry ->
-        val prof = entry.user_id.let { profilesMap[it] }
+        val prof = profilesMap[entry.resolvedUserId().trim().lowercase()]
         if (prof != null) {
           entry.copy(
             phone = entry.phone ?: prof.phone,
