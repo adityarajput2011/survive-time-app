@@ -206,30 +206,9 @@ class WalletViewModel(
         is RepoResult.Success -> {
           val fetchedLedger = (ledgerResult as? RepoResult.Success)?.data
           _uiState.update { current ->
-            val mergedLedger = if (fetchedLedger != null) {
-              val pendingLocalRows = current.ledgerEntries.filter { local ->
-                if (!local.id.startsWith("local_join_")) return@filter false
-                val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
-                val matchedOnServer = fetchedLedger.any { remote ->
-                  val remoteTid = remote.tournament_id?.trim().orEmpty()
-                  val localTid = local.tournament_id?.trim().orEmpty()
-                  val sameTid = remoteTid.isNotEmpty() && localTid.isNotEmpty() && remoteTid == localTid
-                  val remoteTitle = normalizeJoinDebitTitle(remote.resolvedTitle(), remote.mode)
-                  val localTitle = normalizeJoinDebitTitle(local.resolvedTitle(), local.mode)
-                  val sameReason = remoteTitle != null && remoteTitle.equals(localTitle, ignoreCase = true)
-                  val sameAmount = abs(remote.amount - local.amount) < 0.01
-                  val remoteMs = parseIsoToEpochMillis(remote.created_at) ?: 0L
-                  sameTid || (sameReason && sameAmount && abs(remoteMs - localMs) <= 120_000L)
-                }
-                !matchedOnServer
-              }
-              pendingLocalRows + fetchedLedger
-            } else {
-              current.ledgerEntries
-            }
             current.copy(
               requests = requestsResult.data,
-              ledgerEntries = mergedLedger,
+              ledgerEntries = fetchedLedger ?: current.ledgerEntries,
               isLoading = false,
               isRefreshing = false,
             )
@@ -289,26 +268,6 @@ class WalletViewModel(
     matchStartIso: String?,
   ) {
     val cleanUserId = userId?.trim()?.takeIf { it.isNotBlank() } ?: return
-    val nowMs = clockMs()
-    val optimistic = WalletLedgerEntry(
-      id = "local_join_${nowMs}_${tournamentMode.hashCode()}",
-      user_id = cleanUserId,
-      direction = "debit",
-      type = "debit",
-      bucket = "deposit",
-      amount = entryFee.coerceAtLeast(0.0),
-      balance_after = balanceAfter,
-      reason = formatJoinedTournamentHistoryTitle(tournamentMode),
-      title = formatJoinedTournamentHistoryTitle(tournamentMode),
-      tournament_id = tournamentId,
-      mode = normalizeModeLabel(tournamentMode).uppercase(Locale.US),
-      match_time = matchStartIso,
-      created_at = epochMillisToIsoUtc(nowMs),
-    )
-    _uiState.update { current ->
-      current.copy(ledgerEntries = listOf(optimistic) + current.ledgerEntries)
-    }
-
     val (requestsResult, ledgerResult) = coroutineScope {
       val reqDeferred = async { walletRepository.fetchWalletRequests(cleanUserId) }
       val ledgerDeferred = async { walletRepository.fetchWalletLedger(cleanUserId) }
@@ -318,24 +277,7 @@ class WalletViewModel(
     _uiState.update { current ->
       val nextRequests = if (requestsResult is RepoResult.Success) requestsResult.data else current.requests
       val nextLedger = if (ledgerResult is RepoResult.Success) {
-        val fetchedLedger = ledgerResult.data
-        val pendingLocalRows = current.ledgerEntries.filter { local ->
-          if (!local.id.startsWith("local_join_")) return@filter false
-          val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
-          val matchedOnServer = fetchedLedger.any { remote ->
-            val remoteTid = remote.tournament_id?.trim().orEmpty()
-            val localTid = local.tournament_id?.trim().orEmpty()
-            val sameTid = remoteTid.isNotEmpty() && localTid.isNotEmpty() && remoteTid == localTid
-            val remoteTitle = normalizeJoinDebitTitle(remote.resolvedTitle(), remote.mode)
-            val localTitle = normalizeJoinDebitTitle(local.resolvedTitle(), local.mode)
-            val sameReason = remoteTitle != null && remoteTitle.equals(localTitle, ignoreCase = true)
-            val sameAmount = abs(remote.amount - local.amount) < 0.01
-            val remoteMs = parseIsoToEpochMillis(remote.created_at) ?: 0L
-            sameTid || (sameReason && sameAmount && abs(remoteMs - localMs) <= 120_000L)
-          }
-          !matchedOnServer
-        }
-        pendingLocalRows + fetchedLedger
+        ledgerResult.data
       } else {
         current.ledgerEntries
       }

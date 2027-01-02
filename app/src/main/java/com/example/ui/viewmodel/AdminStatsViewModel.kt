@@ -568,7 +568,7 @@ class AdminStatsViewModel(
 
   fun deleteTournament(
     tournamentId: String,
-    onSuccess: () -> Unit = {},
+    onSuccess: (deletedTournamentId: String) -> Unit = {},
   ) {
     if (!_uiState.value.isAdminUnlocked || _uiState.value.isMutating) return
     viewModelScope.launch {
@@ -596,7 +596,7 @@ class AdminStatsViewModel(
               actionMessage = feedback,
             )
           }
-          onSuccess()
+          onSuccess(tournamentId)
           loadDashboard(silent = true)
         }
         is RepoResult.Error -> {

@@ -539,11 +539,10 @@ class WalletFlowTest {
   }
 
   @Test
-  fun deleteTournament_fallbackOmitsBucketAndDirection_usesMatchStartTime_andIsIdempotentPerPlayer() = runTest {
+  fun deleteTournament_requiresServerRpc_andNeverRunsClientSideFallbackCredits() = runTest {
     val recordedRequests = ConcurrentLinkedQueue<Pair<String, String>>()
     val tournamentId = "11111111-1111-1111-1111-111111111111"
-    val player1 = "22222222-2222-2222-2222-222222222222"
-    val player2 = "33333333-3333-3333-3333-333333333333"
+    var rpcAvailable = false
     val serverSocket = ServerSocket(0)
     var running = true
     thread(isDaemon = true) {
@@ -583,23 +582,10 @@ class WalletFlowTest {
           recordedRequests.add("$method $path" to body)
 
           val (status, respBody) = when {
-            path.contains("/rest/v1/rpc/admin_delete_tournament_with_refund") ->
+            path.contains("/rest/v1/rpc/admin_delete_tournament_with_refund") && !rpcAvailable ->
               404 to """{"code":"PGRST202","message":"Could not find the function public.admin_delete_tournament_with_refund"}"""
-            method == "GET" && path.startsWith("/rest/v1/tournaments") ->
-              200 to """[{"id":"$tournamentId","title":"Lone Wolf Clash","mode":"lone_wolf","entry_fee":10.0,"prize_pool":15.0,"max_slots":2,"status":"upcoming","starts_at":"2027-01-01T14:30:00Z"}]"""
-            method == "GET" && path.startsWith("/rest/v1/tournament_participants") ->
-              200 to """[{"id":"e1","tournament_id":"$tournamentId","user_id":"$player1","slot_number":1},{"id":"e2","tournament_id":"$tournamentId","user_id":"$player2","slot_number":2}]"""
-            method == "GET" && path.startsWith("/rest/v1/wallet_transactions") && path.contains(player1) ->
-              // Player 1 was already refunded in a prior partial attempt
-              200 to """[{"id":"wt_prev","user_id":"$player1","tournament_id":"$tournamentId","type":"refund","status":"completed","amount":10,"utr_ref":"Match refund: LONE WOLF"}]"""
-            method == "GET" && path.startsWith("/rest/v1/wallet_transactions") && path.contains(player2) ->
-              200 to """[]"""
-            method == "POST" && path.startsWith("/rest/v1/rpc/admin_adjust_player_wallet") ->
-              200 to """{"id":"$player2","wallet_balance":110.0,"deposit_balance":110.0,"winning_balance":0.0}"""
-            method == "POST" && path.startsWith("/rest/v1/wallet_transactions") ->
-              201 to """[{"id":"wt_new","user_id":"$player2","tournament_id":"$tournamentId","type":"refund","status":"completed","amount":10,"utr_ref":"Match refund: LONE WOLF","created_at":"2027-01-01T14:30:00Z"}]"""
-            method == "DELETE" && path.startsWith("/rest/v1/tournaments") ->
-              204 to ""
+            path.contains("/rest/v1/rpc/admin_delete_tournament_with_refund") && rpcAvailable ->
+              200 to """{"deleted":true,"archived":false,"refunded_count":1,"skipped_no_debit_count":0,"refunded_amount_per_player":10.0,"total_refunded_amount":10.0}"""
             else -> 200 to "{}"
           }
 
@@ -630,31 +616,24 @@ class WalletFlowTest {
       val authRepo = AuthRepository(client, store)
       val adminRepo = AdminStatsRepository(client, authRepo)
 
-      val result = adminRepo.deleteTournament(tournamentId)
-      assertTrue(result is RepoResult.Success)
-      assertEquals(true, (result as RepoResult.Success).data)
+      // 1. When server RPC is missing, fail closed without calling client-side wallet credits or REST delete.
+      val missingRes = adminRepo.deleteTournamentWithSummary(tournamentId)
+      assertTrue(missingRes is RepoResult.Error)
+      assertTrue((missingRes as RepoResult.Error).message.contains("admin_rls_and_rpcs.sql"))
 
-      val allCalls = recordedRequests.toList()
-      val adjustCalls = allCalls.filter { it.first.startsWith("POST /rest/v1/rpc/admin_adjust_player_wallet") }
-      val txInsertCalls = allCalls.filter { it.first.startsWith("POST /rest/v1/wallet_transactions") }
-      val deleteCalls = allCalls.filter { it.first.startsWith("DELETE /rest/v1/tournaments") }
+      val afterMissingCalls = recordedRequests.toList()
+      assertTrue(afterMissingCalls.none { it.first.contains("admin_adjust_player_wallet") })
+      assertTrue(afterMissingCalls.none { it.first.startsWith("POST /rest/v1/wallet_transactions") })
+      assertTrue(afterMissingCalls.none { it.first.startsWith("DELETE /rest/v1/tournaments") })
 
-      // Player 1 was already refunded, so ONLY Player 2 should be credited and logged once.
-      assertEquals(1, adjustCalls.size)
-      assertTrue(adjustCalls.first().second.contains(player2))
-      assertFalse(adjustCalls.first().second.contains(player1))
-
-      assertEquals(1, txInsertCalls.size)
-      val txPayload = txInsertCalls.first().second
-      assertFalse("Must NOT send bucket column to wallet_transactions", txPayload.contains("\"bucket\""))
-      assertFalse("Must NOT send direction column to wallet_transactions", txPayload.contains("\"direction\""))
-      assertTrue(txPayload.contains("\"type\":\"refund\""))
-      assertTrue(txPayload.contains("\"status\":\"completed\""))
-      assertTrue(txPayload.contains("\"amount\":10"))
-      assertTrue(txPayload.contains("\"utr_ref\":\"Match refund: LONE WOLF\""))
-      assertTrue(txPayload.contains("\"created_at\":\"2027-01-01T14:30:00Z\""))
-
-      assertEquals(1, deleteCalls.size)
+      // 2. When server RPC succeeds, return exact atomic summary directly.
+      rpcAvailable = true
+      val okRes = adminRepo.deleteTournamentWithSummary(tournamentId)
+      assertTrue(okRes is RepoResult.Success)
+      val summary = (okRes as RepoResult.Success).data
+      assertTrue(summary.hardDeleted)
+      assertEquals(1, summary.refundedCount)
+      assertEquals(10.0, summary.refundPerPlayer, 0.001)
     } finally {
       running = false
       runCatching { serverSocket.close() }

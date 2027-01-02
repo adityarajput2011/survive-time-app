@@ -1041,8 +1041,8 @@ fun SurviveTimeRoot(
                 onDeleteTournament = { id ->
                   adminStatsViewModel.deleteTournament(
                     tournamentId = id,
-                    onSuccess = {
-                      matchesViewModel.refresh(silent = true)
+                    onSuccess = { deletedId ->
+                      matchesViewModel.onTournamentDeleted(deletedId)
                       authViewModel.refreshProfile(silent = true)
                       walletViewModel.loadRequests(authState.userId, silent = true)
                     },
@@ -1204,7 +1204,6 @@ fun SurviveTimeRoot(
     matchesViewModel.joinTournamentFromConfirmSheet(
       walletBalance = authState.profile?.wallet_balance ?: 0.0,
       onSyncAfterJoin = { joinedTournament, remainingBalance ->
-        authViewModel.applyOptimisticBalanceAfterJoin(remainingBalance)
         coroutineScope {
           val profileJob = async { authViewModel.refreshProfileNow() }
           val walletJob = async {

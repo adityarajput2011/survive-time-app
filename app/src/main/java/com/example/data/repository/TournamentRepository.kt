@@ -314,16 +314,7 @@ class TournamentRepository(
     return authRepository.executeAuthenticated {
       val primaryRes = client.restApi.getUserParticipants(userIdFilter = userFilter)
       if (primaryRes.isSuccessful) {
-        val rows = primaryRes.body().orEmpty()
-        if (rows.isNotEmpty()) {
-          return@executeAuthenticated RepoResult.Success(rows)
-        }
-        // If tournament_participants returned 0 rows, also check legacy tournament_entries cleanly
-        val legacyRows = runCatching {
-          val legacyRes = client.restApi.getUserEntries(userIdFilter = userFilter)
-          if (legacyRes.isSuccessful) legacyRes.body().orEmpty() else emptyList()
-        }.getOrDefault(emptyList())
-        return@executeAuthenticated RepoResult.Success(if (legacyRows.isNotEmpty()) legacyRows else rows)
+        return@executeAuthenticated RepoResult.Success(primaryRes.body().orEmpty())
       }
       val primaryErr = client.parseRawRpcError(primaryRes, "Failed to load your joined matches.")
       if (isMissingRelationError(primaryRes.code(), "${primaryErr.code} ${primaryErr.message}")) {

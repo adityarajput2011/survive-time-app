@@ -808,7 +808,7 @@ $$;
 revoke all on function public.admin_clear_old_transactions(integer) from public, anon;
 grant execute on function public.admin_clear_old_transactions(integer) to authenticated;
 
--- 9b. Durable per-(match_id, player_id) Refund Idempotency Lock Table
+-- 9b. Durable per-(match_id, player_id) Refund Idempotency Lock Table & Audit Preservation
 create table if not exists public.tournament_refund_locks (
   tournament_id uuid not null,
   user_id uuid not null,
@@ -820,9 +820,27 @@ create table if not exists public.tournament_refund_locks (
 alter table public.tournament_refund_locks enable row level security;
 revoke all on table public.tournament_refund_locks from public, anon, authenticated;
 
+-- Drop any ON DELETE SET NULL FK on wallet_transactions.tournament_id so debit & refund rows
+-- keep a permanently non-null tournament_id even after a match is deleted.
 do $$
+declare
+  v_fk_name text;
 begin
   if to_regclass('public.wallet_transactions') is not null then
+    for v_fk_name in
+      select con.conname
+      from pg_constraint con
+      join pg_class rel on rel.oid = con.conrelid
+      join pg_namespace nsp on nsp.oid = rel.relnamespace
+      join pg_attribute att on att.attrelid = rel.oid and att.attnum = any(con.conkey)
+      where nsp.nspname = 'public'
+        and rel.relname = 'wallet_transactions'
+        and con.contype = 'f'
+        and att.attname = 'tournament_id'
+    loop
+      execute format('alter table public.wallet_transactions drop constraint if exists %I', v_fk_name);
+    end loop;
+
     begin
       create unique index if not exists wallet_transactions_unique_match_refund_idx
         on public.wallet_transactions (user_id, tournament_id)
@@ -834,7 +852,7 @@ begin
   end if;
 end $$;
 
--- 9c. Atomic RPC: Delete Match & Idempotently Refund Joined Players (No bucket/direction columns on wallet_transactions)
+-- 9c. Atomic RPC: Delete Match & Idempotently Refund ONLY Verified Paid Players (Single Transaction, Non-Null tournament_id)
 create or replace function public.admin_delete_tournament_with_refund(
   p_tournament_id uuid
 )
@@ -847,7 +865,6 @@ declare
   v_tournament public.tournaments;
   v_status text;
   v_fee numeric(12,2);
-  v_fee_int integer;
   v_mode_clean text;
   v_mode_label text;
   v_refund_title text;
@@ -861,7 +878,13 @@ declare
   v_new_deposit numeric(12,2);
   v_new_total numeric(12,2);
   v_already_refunded boolean;
+  v_has_tx_direction boolean := false;
+  v_debit_amount numeric(12,2);
+  v_refund_amount numeric(12,2);
+  v_refund_int integer;
   v_refunded_count integer := 0;
+  v_skipped_no_debit integer := 0;
+  v_total_refunded numeric(12,2) := 0;
   v_participant_ids uuid[] := array[]::uuid[];
   v_tp_ids uuid[] := array[]::uuid[];
   v_te_ids uuid[] := array[]::uuid[];
@@ -884,6 +907,7 @@ begin
       'deleted', true,
       'archived', false,
       'refunded_count', 0,
+      'skipped_no_debit_count', 0,
       'refunded_amount_per_player', 0,
       'total_refunded_amount', 0,
       'already_deleted', true
@@ -900,13 +924,13 @@ begin
       'deleted', false,
       'archived', true,
       'refunded_count', 0,
+      'skipped_no_debit_count', 0,
       'refunded_amount_per_player', 0,
       'total_refunded_amount', 0
     );
   end if;
 
   v_fee := greatest(0, coalesce(v_tournament.entry_fee, 0));
-  v_fee_int := round(v_fee)::integer;
   v_mode_clean := upper(
     regexp_replace(
       coalesce(
@@ -940,6 +964,14 @@ begin
   v_refund_title := 'Match refund: ' || v_mode_label;
   v_match_start := coalesce(v_tournament.starts_at, v_tournament.created_at, now());
 
+  select exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'wallet_transactions'
+      and column_name = 'direction'
+  ) into v_has_tx_direction;
+
   if v_status in ('upcoming', 'live') and v_fee > 0 then
     if to_regclass('public.tournament_participants') is not null then
       select coalesce(array_agg(distinct tp.user_id), array[]::uuid[])
@@ -970,8 +1002,52 @@ begin
       -- Strict per-(match_id, player_id) transaction lock so concurrent deletes can never double-credit.
       perform pg_advisory_xact_lock(hashtextextended(p_tournament_id::text || ':' || v_uid::text, 0));
 
-      v_already_refunded := false;
+      -- 1. Verify an actual recorded entry-fee debit exists for THIS tournament_id before any refund.
+      v_debit_amount := 0;
+      if to_regclass('public.wallet_transactions') is not null then
+        if v_has_tx_direction then
+          execute $q$
+            select coalesce(sum(greatest(0, wt.amount)), 0)
+            from public.wallet_transactions wt
+            where wt.user_id = $1
+              and wt.tournament_id = $2
+              and wt.amount > 0
+              and (
+                lower(coalesce(wt.type, '')) in ('debit', 'entry', 'entry_fee')
+                or lower(coalesce(wt.direction, '')) = 'debit'
+              )
+          $q$ into v_debit_amount using v_uid, p_tournament_id;
+        else
+          select coalesce(sum(greatest(0, wt.amount)), 0)
+          into v_debit_amount
+          from public.wallet_transactions wt
+          where wt.user_id = v_uid
+            and wt.tournament_id = p_tournament_id
+            and wt.amount > 0
+            and lower(coalesce(wt.type, '')) in ('debit', 'entry', 'entry_fee');
+        end if;
+      end if;
 
+      if coalesce(v_debit_amount, 0) <= 0 and to_regclass('public.wallet_ledger') is not null then
+        select coalesce(sum(greatest(0, wl.amount)), 0)
+        into v_debit_amount
+        from public.wallet_ledger wl
+        where wl.user_id = v_uid
+          and wl.direction = 'debit'
+          and wl.amount > 0
+          and wl.reason like '%[tid:' || p_tournament_id::text || ']%';
+      end if;
+
+      -- Never refund players who have no recorded entry-fee debit (e.g. dummy players or unbilled seats),
+      -- and strictly cap the refund at a single entry fee.
+      v_refund_amount := least(v_fee, greatest(0, coalesce(v_debit_amount, 0)));
+      if v_refund_amount <= 0 then
+        v_skipped_no_debit := v_skipped_no_debit + 1;
+        continue;
+      end if;
+
+      -- 2. Check existing refund rows bound to this tournament_id or ledger tag.
+      v_already_refunded := false;
       if to_regclass('public.wallet_transactions') is not null then
         select exists (
           select 1
@@ -992,73 +1068,77 @@ begin
         ) into v_already_refunded;
       end if;
 
-      if not v_already_refunded then
-        v_lock_uid := null;
-        insert into public.tournament_refund_locks (tournament_id, user_id, amount)
-        values (p_tournament_id, v_uid, v_fee)
-        on conflict (tournament_id, user_id) do nothing
-        returning user_id into v_lock_uid;
-
-        if v_lock_uid is null then
-          v_already_refunded := true;
-        end if;
+      if v_already_refunded then
+        continue;
       end if;
 
-      if not v_already_refunded then
-        select * into v_profile
-        from public.profiles
-        where id = v_uid
-        for update;
+      -- 3. Acquire durable lock BEFORE crediting any wallet balance.
+      v_lock_uid := null;
+      insert into public.tournament_refund_locks (tournament_id, user_id, amount)
+      values (p_tournament_id, v_uid, v_refund_amount)
+      on conflict (tournament_id, user_id) do nothing
+      returning user_id into v_lock_uid;
 
-        if found then
-          v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
-          v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
-          if v_profile.deposit_balance is null then
-            v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
-          else
-            v_cur_deposit := greatest(0, v_profile.deposit_balance);
-          end if;
+      if v_lock_uid is null then
+        continue;
+      end if;
 
-          v_new_deposit := v_cur_deposit + v_fee;
-          v_new_total := v_new_deposit + v_cur_winning;
+      -- 4. Single atomic update of profiles.wallet_balance + wallet_ledger + wallet_transactions (non-null tournament_id).
+      select * into v_profile
+      from public.profiles
+      where id = v_uid
+      for update;
 
-          update public.profiles
-          set wallet_balance = v_new_total,
-              deposit_balance = v_new_deposit,
-              winning_balance = v_cur_winning
-          where id = v_uid;
-
-          if to_regclass('public.wallet_ledger') is not null then
-            insert into public.wallet_ledger (
-              user_id, direction, bucket, amount, balance_after, reason, created_by
-            ) values (
-              v_uid,
-              'credit',
-              'deposit',
-              v_fee,
-              v_new_total,
-              v_refund_title || ' [tid:' || p_tournament_id::text || ']',
-              auth.uid()
-            );
-          end if;
-
-          if to_regclass('public.wallet_transactions') is not null and v_fee_int > 0 then
-            insert into public.wallet_transactions (
-              user_id, tournament_id, type, status, amount, utr_ref, created_at
-            ) values (
-              v_uid,
-              p_tournament_id,
-              'refund',
-              'completed',
-              v_fee_int,
-              v_refund_title,
-              v_match_start
-            )
-            on conflict do nothing;
-          end if;
-
-          v_refunded_count := v_refunded_count + 1;
+      if found then
+        v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
+        v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
+        if v_profile.deposit_balance is null then
+          v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
+        else
+          v_cur_deposit := greatest(0, v_profile.deposit_balance);
         end if;
+
+        v_new_deposit := v_cur_deposit + v_refund_amount;
+        v_new_total := v_new_deposit + v_cur_winning;
+
+        update public.profiles
+        set wallet_balance = v_new_total,
+            deposit_balance = v_new_deposit,
+            winning_balance = v_cur_winning
+        where id = v_uid;
+
+        if to_regclass('public.wallet_ledger') is not null then
+          insert into public.wallet_ledger (
+            user_id, direction, bucket, amount, balance_after, reason, created_by
+          ) values (
+            v_uid,
+            'credit',
+            'deposit',
+            v_refund_amount,
+            v_new_total,
+            v_refund_title || ' [tid:' || p_tournament_id::text || ']',
+            auth.uid()
+          );
+        end if;
+
+        v_refund_int := round(v_refund_amount)::integer;
+        if to_regclass('public.wallet_transactions') is not null and v_refund_int > 0 then
+          insert into public.wallet_transactions (
+            user_id, tournament_id, type, status, amount, utr_ref, created_at
+          ) values (
+            v_uid,
+            p_tournament_id,
+            'refund',
+            'completed',
+            v_refund_int,
+            v_refund_title,
+            v_match_start
+          )
+          on conflict do nothing;
+        end if;
+
+        v_refunded_count := v_refunded_count + 1;
+        v_total_refunded := v_total_refunded + v_refund_amount;
       end if;
     end loop;
   end if;
@@ -1070,14 +1150,21 @@ begin
     'deleted', true,
     'archived', false,
     'refunded_count', v_refunded_count,
+    'skipped_no_debit_count', v_skipped_no_debit,
     'refunded_amount_per_player', case when v_refunded_count > 0 then v_fee else 0 end,
-    'total_refunded_amount', v_fee * v_refunded_count
+    'total_refunded_amount', v_total_refunded
   );
 end;
 $$;
 
 revoke all on function public.admin_delete_tournament_with_refund(uuid) from public, anon;
 grant execute on function public.admin_delete_tournament_with_refund(uuid) to authenticated;
+
+-- Optional read-only trigger audit (run separately in SQL Editor to confirm no hidden trigger double-credits wallet_balance):
+-- select event_object_table, trigger_name, action_timing, event_manipulation, action_statement
+-- from information_schema.triggers
+-- where event_object_schema = 'public'
+--   and event_object_table in ('wallet_transactions', 'wallet_ledger', 'tournament_refund_locks', 'profiles');
 
 -- 10. Immediately refresh PostgREST schema cache so new admin_note column, grants, and RPCs are live
 notify pgrst, 'reload schema';

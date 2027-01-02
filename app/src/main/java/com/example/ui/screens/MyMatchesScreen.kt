@@ -112,7 +112,7 @@ enum class MyMatchStatusTab(val label: String) {
 
 data class JoinedMatchItem(
   val entry: TournamentEntry,
-  val tournament: Tournament?,
+  val tournament: Tournament,
   val statusTab: MyMatchStatusTab,
 )
 
@@ -131,13 +131,15 @@ fun buildJoinedMatchesForTab(
 ): List<JoinedMatchItem> {
   val lowerMap = tournamentsById.entries.associate { (k, v) -> k.trim().lowercase(Locale.US) to v }
   return entries
-    .map { entry ->
+    .mapNotNull { entry ->
       val tid = entry.tournament_id.trim()
+      if (tid.isEmpty()) return@mapNotNull null
       val tournament = tournamentsById[tid] ?: lowerMap[tid.lowercase(Locale.US)]
+        ?: return@mapNotNull null
       JoinedMatchItem(
         entry = entry,
         tournament = tournament,
-        statusTab = classifyMyMatchStatus(tournament?.status),
+        statusTab = classifyMyMatchStatus(tournament.status),
       )
     }
     .filter { it.statusTab == tab }
@@ -145,7 +147,7 @@ fun buildJoinedMatchesForTab(
       if (tab == MyMatchStatusTab.COMPLETED) {
         list.sortedWith(
           compareByDescending<JoinedMatchItem> { item ->
-            item.tournament?.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MIN_VALUE
+            item.tournament.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MIN_VALUE
           }.thenByDescending { item ->
             parseIsoToEpochMillis(item.entry.created_at) ?: Long.MIN_VALUE
           }.thenByDescending { item -> item.entry.id }
@@ -154,7 +156,7 @@ fun buildJoinedMatchesForTab(
         list.sortedWith(
           compareBy<JoinedMatchItem>(
             { item ->
-              item.tournament?.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MAX_VALUE
+              item.tournament.effectiveStartRaw?.let { parseIsoToEpochMillis(it) } ?: Long.MAX_VALUE
             },
             { item -> parseIsoToEpochMillis(item.entry.created_at) ?: Long.MAX_VALUE },
             { item -> item.entry.id },
@@ -180,8 +182,8 @@ fun MyMatchesScreen(
     onRefresh()
   }
 
-  val tournamentsById = remember(matchesState.tournaments, matchesState.joinedTournamentsById) {
-    matchesState.tournaments.associateBy { it.resolvedId() } + matchesState.joinedTournamentsById
+  val tournamentsById = remember(matchesState.joinedTournamentsById) {
+    matchesState.joinedTournamentsById
   }
   val allEntries = matchesState.userEntriesByTournamentId.values
 
@@ -319,7 +321,10 @@ fun MyMatchesScreen(
           upcomingCount = upcomingMatchesCount,
           liveCount = liveMatchesCount,
           completedCount = completedMatchesCount,
-          onSelectTab = { selectedTab = it },
+          onSelectTab = { newTab ->
+            selectedTab = newTab
+            onRefresh()
+          },
         )
       }
 
@@ -391,7 +396,7 @@ fun MyMatchesScreen(
               entry = item.entry,
               tournament = item.tournament,
               modeBannerUrls = matchesState.modeBannerUrls,
-              onOpenDetail = { item.tournament?.let(onOpenTournamentDetail) },
+              onOpenDetail = { onOpenTournamentDetail(item.tournament) },
             )
           } else {
             MyMatchEntryCard(
@@ -399,7 +404,7 @@ fun MyMatchesScreen(
               tournament = item.tournament,
               statusTab = item.statusTab,
               modeBannerUrls = matchesState.modeBannerUrls,
-              onOpenDetail = { item.tournament?.let(onOpenTournamentDetail) },
+              onOpenDetail = { onOpenTournamentDetail(item.tournament) },
               onCopiedFeedback = onCopiedFeedback,
             )
           }
@@ -590,8 +595,7 @@ private fun MyMatchesEmptyStateCard(
   }
 }
 
-private fun formatTicketMapLabel(tournament: Tournament?): String {
-  if (tournament == null) return "Arena"
+private fun formatTicketMapLabel(tournament: Tournament): String {
   val raw = resolveTournamentMap(tournament)
   return raw.lowercase(Locale.US)
     .split(" ")
@@ -603,22 +607,21 @@ private fun formatTicketMapLabel(tournament: Tournament?): String {
 @Composable
 private fun CompletedMatchHistoryCard(
   entry: TournamentEntry,
-  tournament: Tournament?,
+  tournament: Tournament,
   modeBannerUrls: Map<String, String>,
   onOpenDetail: () -> Unit,
 ) {
-  val modeSpec = tournament?.let { ArenaModeCatalog.findByMode(it.mode) }
+  val modeSpec = ArenaModeCatalog.findByMode(tournament.mode)
   val bannerFallback = painterResource(modeSpec?.bannerResId ?: R.drawable.img_mode_lone_wolf)
-  val bannerModel: Any = tournament?.banner_url?.takeIf {
+  val bannerModel: Any = tournament.banner_url?.takeIf {
     it.startsWith("http://") || it.startsWith("https://")
   } ?: modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_mode_lone_wolf
 
-  val matchTitle = tournament?.let {
-    it.title.takeIf { title -> title.isNotBlank() } ?: normalizeModeLabel(it.mode)
-  } ?: "Tournament #${entry.tournament_id.take(8).uppercase(Locale.US)}"
-  val modeLabel = tournament?.let { normalizeModeLabel(it.mode).uppercase(Locale.US) } ?: "MATCH"
+  val matchTitle = tournament.title.takeIf { title -> title.isNotBlank() }
+    ?: normalizeModeLabel(tournament.mode)
+  val modeLabel = normalizeModeLabel(tournament.mode).uppercase(Locale.US)
   val mapLabel = formatTicketMapLabel(tournament)
-  val scheduleText = tournament?.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
+  val scheduleText = tournament.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
   val subtitleText = "$modeLabel • $mapLabel • $scheduleText"
 
   val payoutAmount = entry.payout ?: 0.0
@@ -628,7 +631,7 @@ private fun CompletedMatchHistoryCard(
 
   NeonGlowCard(
     onClick = onOpenDetail,
-    enabled = tournament != null,
+    enabled = true,
     cornerRadius = 16.dp,
     borderWidth = 1.dp,
     modifier = Modifier
@@ -778,7 +781,7 @@ private fun CompletedMatchHistoryCard(
           border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.48f)),
         ) {
           Text(
-            text = "Pool ${formatCurrency(tournament?.prize_pool ?: 0.0)}",
+            text = "Pool ${formatCurrency(tournament.prize_pool)}",
             style = MaterialTheme.typography.labelSmall.copy(
               fontWeight = FontWeight.SemiBold,
               fontSize = 11.sp,
@@ -881,7 +884,7 @@ private fun CompletedMatchHistoryCard(
       // Full-width footer action bar
       Surface(
         onClick = onOpenDetail,
-        enabled = tournament != null,
+        enabled = true,
         shape = RoundedCornerShape(12.dp),
         color = NeonInputFill,
         border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
@@ -975,31 +978,30 @@ private fun CompletedMatchHistoryCard(
 @Composable
 private fun MyMatchEntryCard(
   entry: TournamentEntry,
-  tournament: Tournament?,
+  tournament: Tournament,
   statusTab: MyMatchStatusTab,
   modeBannerUrls: Map<String, String>,
   onOpenDetail: () -> Unit,
   onCopiedFeedback: (String) -> Unit,
 ) {
   val clipboardManager = LocalClipboardManager.current
-  val modeSpec = tournament?.let { ArenaModeCatalog.findByMode(it.mode) }
+  val modeSpec = ArenaModeCatalog.findByMode(tournament.mode)
   val bannerFallback = painterResource(modeSpec?.bannerResId ?: R.drawable.img_mode_lone_wolf)
-  val bannerModel: Any = tournament?.banner_url?.takeIf {
+  val bannerModel: Any = tournament.banner_url?.takeIf {
     it.startsWith("http://") || it.startsWith("https://")
   } ?: modeSpec?.bannerModel(modeBannerUrls) ?: R.drawable.img_mode_lone_wolf
 
-  val ticketTitle = tournament?.let {
-    it.title.takeIf { title -> title.isNotBlank() } ?: normalizeModeLabel(it.mode)
-  }?.uppercase(Locale.US) ?: "TOURNAMENT #${entry.tournament_id.take(8).uppercase(Locale.US)}"
+  val ticketTitle = (tournament.title.takeIf { title -> title.isNotBlank() }
+    ?: normalizeModeLabel(tournament.mode)).uppercase(Locale.US)
   val mapLabel = formatTicketMapLabel(tournament)
-  val scheduleText = tournament?.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
+  val scheduleText = tournament.effectiveStartRaw?.let { formatIsoTimestamp(it) } ?: "TBD"
 
-  val roomIdText = tournament?.room_id?.trim()?.takeIf { it.isNotEmpty() }
-  val roomPassText = tournament?.room_password?.trim()?.takeIf { it.isNotEmpty() }
+  val roomIdText = tournament.room_id?.trim()?.takeIf { it.isNotEmpty() }
+  val roomPassText = tournament.room_password?.trim()?.takeIf { it.isNotEmpty() }
 
   NeonGlowCard(
     onClick = onOpenDetail,
-    enabled = tournament != null,
+    enabled = true,
     cornerRadius = 16.dp,
     borderWidth = 1.dp,
     modifier = Modifier
@@ -1137,97 +1139,81 @@ private fun MyMatchEntryCard(
           .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        if (tournament != null) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Key,
-              contentDescription = null,
-              tint = ElectricCyanBright,
-              modifier = Modifier.size(16.dp),
-            )
-            Text(
-              text = "CUSTOM ROOM CREDENTIALS",
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.5.sp,
-              ),
-              color = ElectricCyanBright,
-            )
-          }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Key,
+            contentDescription = null,
+            tint = ElectricCyanBright,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "CUSTOM ROOM CREDENTIALS",
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontWeight = FontWeight.ExtraBold,
+              letterSpacing = 0.5.sp,
+            ),
+            color = ElectricCyanBright,
+          )
+        }
 
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            RoomCredentialTile(
-              label = "ROOM ID",
-              value = roomIdText ?: "Not Available",
-              isAvailable = roomIdText != null,
-              onCopy = roomIdText?.let { idVal ->
-                {
-                  clipboardManager.setText(AnnotatedString(idVal))
-                  onCopiedFeedback("Room ID copied")
-                }
-              },
-              modifier = Modifier.weight(1f),
-            )
-            RoomCredentialTile(
-              label = "PASSWORD",
-              value = roomPassText ?: "Not Available",
-              isAvailable = roomPassText != null,
-              onCopy = roomPassText?.let { passVal ->
-                {
-                  clipboardManager.setText(AnnotatedString(passVal))
-                  onCopiedFeedback("Room Password copied")
-                }
-              },
-              modifier = Modifier.weight(1f),
-            )
-          }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          RoomCredentialTile(
+            label = "ROOM ID",
+            value = roomIdText ?: "Not Available",
+            isAvailable = roomIdText != null,
+            onCopy = roomIdText?.let { idVal ->
+              {
+                clipboardManager.setText(AnnotatedString(idVal))
+                onCopiedFeedback("Room ID copied")
+              }
+            },
+            modifier = Modifier.weight(1f),
+          )
+          RoomCredentialTile(
+            label = "PASSWORD",
+            value = roomPassText ?: "Not Available",
+            isAvailable = roomPassText != null,
+            onCopy = roomPassText?.let { passVal ->
+              {
+                clipboardManager.setText(AnnotatedString(passVal))
+                onCopiedFeedback("Room Password copied")
+              }
+            },
+            modifier = Modifier.weight(1f),
+          )
+        }
 
-          if (statusTab == MyMatchStatusTab.COMPLETED ||
-            (entry.kills ?: 0) > 0 ||
-            entry.rank != null ||
-            (entry.payout ?: 0.0) > 0.0
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Text(
-                text = "Kills: ${entry.kills ?: 0}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-              )
-              Text(
-                text = "Rank: ${entry.rank?.let { "#$it" } ?: "-"}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-              )
-              Text(
-                text = "Payout: ${formatCurrency(entry.payout ?: 0.0)}",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = if ((entry.payout ?: 0.0) > 0.0) ElectricCyanBright else TextMuted,
-              )
-            }
-          }
-        } else {
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = AmberContainer,
-            border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth(),
+        if (statusTab == MyMatchStatusTab.COMPLETED ||
+          (entry.kills ?: 0) > 0 ||
+          entry.rank != null ||
+          (entry.payout ?: 0.0) > 0.0
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             Text(
-              text = "Loading match details... Tap refresh if needed.",
+              text = "Kills: ${entry.kills ?: 0}",
               style = MaterialTheme.typography.labelSmall,
-              color = AmberWarm,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+              color = TextSecondary,
+            )
+            Text(
+              text = "Rank: ${entry.rank?.let { "#$it" } ?: "-"}",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+            Text(
+              text = "Payout: ${formatCurrency(entry.payout ?: 0.0)}",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = if ((entry.payout ?: 0.0) > 0.0) ElectricCyanBright else TextMuted,
             )
           }
         }

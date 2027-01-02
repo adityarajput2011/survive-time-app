@@ -69,7 +69,7 @@ create table if not exists public.wallet_transactions (
   subtitle text,
   reason text,
   description text,
-  tournament_id uuid references public.tournaments(id) on delete set null,
+  tournament_id uuid,
   mode text,
   match_time timestamptz,
   created_by uuid references public.profiles(id),
@@ -85,11 +85,31 @@ alter table public.wallet_transactions
   add column if not exists subtitle text,
   add column if not exists reason text,
   add column if not exists description text,
-  add column if not exists tournament_id uuid references public.tournaments(id) on delete set null,
+  add column if not exists tournament_id uuid,
   add column if not exists mode text,
   add column if not exists match_time timestamptz,
   add column if not exists created_by uuid references public.profiles(id),
   add column if not exists created_at timestamptz not null default now();
+
+-- Preserve non-null tournament_id on debits & refunds even after a match is deleted.
+do $$
+declare
+  v_fk_name text;
+begin
+  for v_fk_name in
+    select con.conname
+    from pg_constraint con
+    join pg_class rel on rel.oid = con.conrelid
+    join pg_namespace nsp on nsp.oid = rel.relnamespace
+    join pg_attribute att on att.attrelid = rel.oid and att.attnum = any(con.conkey)
+    where nsp.nspname = 'public'
+      and rel.relname = 'wallet_transactions'
+      and con.contype = 'f'
+      and att.attname = 'tournament_id'
+  loop
+    execute format('alter table public.wallet_transactions drop constraint if exists %I', v_fk_name);
+  end loop;
+end $$;
 
 create index if not exists idx_wallet_transactions_uid_created
   on public.wallet_transactions (user_id, created_at desc);
@@ -302,7 +322,7 @@ begin
       case when v_from_deposit >= v_from_winning then 'deposit' else 'winnings' end,
       v_fee,
       v_new_total,
-      v_tx_title,
+      v_tx_title || ' [tid:' || p_tournament_id::text || ']',
       v_uid
     );
   exception when undefined_table then

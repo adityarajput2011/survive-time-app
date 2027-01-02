@@ -90,7 +90,6 @@ class MatchesViewModel(
   private var detailsEpoch: Long = 0L
   private val userEntriesMutex = Mutex()
   private val detailsMutex = Mutex()
-  private val recentOptimisticJoins = linkedMapOf<String, Pair<Long, TournamentEntry>>()
   private var cachedAllActiveTournaments: Map<String, Tournament> = emptyMap()
   private var hasLoadedUnfilteredFeed: Boolean = false
 
@@ -148,11 +147,6 @@ class MatchesViewModel(
       .distinct()
   }
 
-  private fun activeOptimisticJoins(nowMs: Long = System.currentTimeMillis()): Map<String, TournamentEntry> {
-    recentOptimisticJoins.entries.removeAll { (_, pair) -> (nowMs - pair.first) > 15_000L }
-    return recentOptimisticJoins.mapValues { it.value.second }
-  }
-
   init {
     sessionStore?.let { store ->
       viewModelScope.launch {
@@ -173,13 +167,14 @@ class MatchesViewModel(
     val identityChanged = cleanUserId != currentUserId || cleanProfileId != currentProfileId
     currentUserId = cleanUserId
     currentProfileId = cleanProfileId
-    if (identityChanged && cleanUserId == null && cleanProfileId == null) {
-      recentOptimisticJoins.clear()
+    if (identityChanged) {
       _uiState.update {
         it.copy(
           userEntriesByTournamentId = emptyMap(),
           joinedTournamentsById = emptyMap(),
           hiddenForMeIds = emptySet(),
+          selectedTournament = null,
+          selectedTournamentEntries = emptyList(),
         )
       }
     }
@@ -227,15 +222,64 @@ class MatchesViewModel(
   }
 
   fun refreshMyMatches(silent: Boolean = true) {
-    // Always query tournament_participants for the authenticated user on My Matches open/refresh
+    // Always prune stale/orphan tickets and reload strictly from live tournament_participants + tournaments
+    _uiState.update { state ->
+      val liveTournamentKeysLower = state.joinedTournamentsById.keys.map { it.lowercase() }.toSet()
+      val prunedEntries = state.userEntriesByTournamentId.filterKeys { it.lowercase() in liveTournamentKeysLower }
+      state.copy(
+        userEntriesByTournamentId = prunedEntries,
+        hiddenForMeIds = prunedEntries.keys,
+      )
+    }
     val candidates = candidateUserIds()
     if (candidates.isNotEmpty()) {
       loadUserEntries(candidates.first(), candidates.getOrNull(1))
+    } else {
+      _uiState.update {
+        it.copy(
+          userEntriesByTournamentId = emptyMap(),
+          joinedTournamentsById = emptyMap(),
+          hiddenForMeIds = emptySet(),
+        )
+      }
     }
     if (!silent && _uiState.value.isRefreshing) return
-    if (!silent || _uiState.value.tournaments.isEmpty()) {
-      loadPage(page = 0, append = false, silent = silent, isManualRefresh = !silent)
+    loadPage(page = 0, append = false, silent = silent, isManualRefresh = !silent)
+  }
+
+  fun onTournamentDeleted(tournamentId: String) {
+    val cleanId = tournamentId.trim()
+    val cleanLower = cleanId.lowercase()
+    if (cleanId.isNotEmpty()) {
+      cachedAllActiveTournaments = cachedAllActiveTournaments.filterKeys { !it.equals(cleanId, ignoreCase = true) }
+      _uiState.update { current ->
+        val updatedList = current.tournaments.filterNot { it.resolvedId().lowercase() == cleanLower }
+        val updatedEntries = current.userEntriesByTournamentId.filterKeys { it.lowercase() != cleanLower }
+        val updatedJoined = current.joinedTournamentsById.filterKeys { it.lowercase() != cleanLower }
+        val updatedHidden = current.hiddenForMeIds.filterNot { it.lowercase() == cleanLower }.toSet()
+        val updatedCounts = current.slotCountsByTournamentId.filterKeys { it.lowercase() != cleanLower }
+        val updatedSelected = current.selectedTournament?.takeUnless { it.resolvedId().lowercase() == cleanLower }
+        val computed = recomputeLobbyCounts(
+          current = current,
+          tournaments = updatedList,
+          hiddenOrJoinedIds = updatedEntries.keys + updatedHidden,
+          modeFilter = current.selectedModeFilter,
+        )
+        current.copy(
+          tournaments = updatedList,
+          userEntriesByTournamentId = updatedEntries,
+          joinedTournamentsById = updatedJoined,
+          hiddenForMeIds = updatedHidden,
+          slotCountsByTournamentId = updatedCounts,
+          selectedTournament = updatedSelected,
+          selectedTournamentEntries = if (updatedSelected == null) emptyList() else current.selectedTournamentEntries,
+          modeLobbyCounts = computed.modeLobbyCounts,
+          activeLobbyCount = computed.activeLobbyCount,
+          activeFreeLobbyCount = computed.activeFreeLobbyCount,
+        )
+      }
     }
+    refresh(silent = true)
   }
 
   fun loadNotices(silent: Boolean = true) {
@@ -275,7 +319,8 @@ class MatchesViewModel(
     }
     val candidates = candidateUserIds()
     val affectsCurrentUser = event.eventType == "DELETE" ||
-      (candidates.isNotEmpty() && event.entry?.matchesAnyUserId(candidates) == true)
+      event.entry == null ||
+      (candidates.isNotEmpty() && event.entry.matchesAnyUserId(candidates))
     if (affectsCurrentUser && candidates.isNotEmpty()) {
       loadUserEntries(candidates.first(), candidates.getOrNull(1))
     }
@@ -284,12 +329,17 @@ class MatchesViewModel(
   private fun applyRealtimeTournamentChange(event: RealtimeEvent.TournamentChanged) {
     val activeFilter = _uiState.value.selectedModeFilter
     _uiState.update { current ->
+      val deletedIdLower = if (event.eventType == "DELETE") {
+        (event.oldId ?: event.newRecord?.id)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+      } else {
+        null
+      }
+
       val updatedList = when (event.eventType) {
         "DELETE" -> {
-          val targetId = event.oldId ?: event.newRecord?.id
-          if (targetId != null) {
-            cachedAllActiveTournaments = cachedAllActiveTournaments - targetId
-            current.tournaments.filterNot { it.id == targetId }
+          if (deletedIdLower != null) {
+            cachedAllActiveTournaments = cachedAllActiveTournaments.filterKeys { it.lowercase() != deletedIdLower }
+            current.tournaments.filterNot { it.resolvedId().lowercase() == deletedIdLower }
           } else {
             current.tournaments
           }
@@ -302,7 +352,7 @@ class MatchesViewModel(
             cachedAllActiveTournaments = if (isUpcoming) {
               cachedAllActiveTournaments + (rid to record)
             } else {
-              cachedAllActiveTournaments - rid
+              cachedAllActiveTournaments.filterKeys { !it.equals(rid, ignoreCase = true) }
             }
           }
           val matchesFilter = isUpcoming && tournamentRepository.matchesModeFilter(record, activeFilter)
@@ -318,20 +368,38 @@ class MatchesViewModel(
       }
 
       val updatedSelected = when {
-        event.eventType == "DELETE" && current.selectedTournament?.id == (event.oldId ?: event.newRecord?.id) -> null
+        deletedIdLower != null && current.selectedTournament?.resolvedId()?.lowercase() == deletedIdLower -> null
         event.newRecord != null && current.selectedTournament?.id == event.newRecord.id -> event.newRecord
         else -> current.selectedTournament
       }
 
+      val updatedEntries = if (deletedIdLower != null) {
+        current.userEntriesByTournamentId.filterKeys { it.lowercase() != deletedIdLower }
+      } else {
+        current.userEntriesByTournamentId
+      }
+
+      val updatedHidden = if (deletedIdLower != null) {
+        current.hiddenForMeIds.filterNot { it.lowercase() == deletedIdLower }.toSet()
+      } else {
+        current.hiddenForMeIds
+      }
+
       val updatedJoinedMap = when (event.eventType) {
         "DELETE" -> {
-          val targetId = event.oldId ?: event.newRecord?.id
-          if (targetId != null) current.joinedTournamentsById - targetId else current.joinedTournamentsById
+          if (deletedIdLower != null) {
+            current.joinedTournamentsById.filterKeys { it.lowercase() != deletedIdLower }
+          } else {
+            current.joinedTournamentsById
+          }
         }
         "INSERT", "UPDATE" -> {
           val record = event.newRecord ?: return@update current
-          if (current.userEntriesByTournamentId.containsKey(record.id) || current.joinedTournamentsById.containsKey(record.id)) {
-            current.joinedTournamentsById + (record.id to record)
+          val rid = record.resolvedId()
+          if (updatedEntries.keys.any { it.equals(rid, ignoreCase = true) } ||
+            current.joinedTournamentsById.keys.any { it.equals(rid, ignoreCase = true) }
+          ) {
+            current.joinedTournamentsById.filterKeys { !it.equals(rid, ignoreCase = true) } + (rid to record)
           } else {
             current.joinedTournamentsById
           }
@@ -342,31 +410,36 @@ class MatchesViewModel(
       val computed = recomputeLobbyCounts(
         current = current,
         tournaments = updatedList,
-        hiddenOrJoinedIds = current.userEntriesByTournamentId.keys + current.hiddenForMeIds,
+        hiddenOrJoinedIds = updatedEntries.keys + updatedHidden,
         modeFilter = activeFilter,
       )
 
-      val updatedSlotCounts = if (event.eventType in setOf("INSERT", "UPDATE") && event.newRecord != null) {
-        val record = event.newRecord
-        val tid = record.resolvedId()
-        if (tid.isNotBlank() && (record.joined_slots != null || record.joined_count != null)) {
-          val recordCount = record.resolvedJoinedCount()
-          val floor = maxOf(
-            if (current.userEntriesByTournamentId.containsKey(tid)) 1 else 0,
-            if (current.selectedTournament?.resolvedId() == tid) current.selectedTournamentEntries.size else 0,
-          )
-          current.slotCountsByTournamentId + (tid to maxOf(recordCount, floor).toLong())
-        } else {
-          current.slotCountsByTournamentId
+      val updatedSlotCounts = when {
+        deletedIdLower != null -> current.slotCountsByTournamentId.filterKeys { it.lowercase() != deletedIdLower }
+        event.eventType in setOf("INSERT", "UPDATE") && event.newRecord != null -> {
+          val record = event.newRecord
+          val tid = record.resolvedId()
+          if (tid.isNotBlank() && (record.joined_slots != null || record.joined_count != null)) {
+            val recordCount = record.resolvedJoinedCount()
+            val floor = maxOf(
+              if (updatedEntries.containsKey(tid)) 1 else 0,
+              if (current.selectedTournament?.resolvedId() == tid) current.selectedTournamentEntries.size else 0,
+            )
+            current.slotCountsByTournamentId + (tid to maxOf(recordCount, floor).toLong())
+          } else {
+            current.slotCountsByTournamentId
+          }
         }
-      } else {
-        current.slotCountsByTournamentId
+        else -> current.slotCountsByTournamentId
       }
 
       current.copy(
         tournaments = sortTournamentsChronologically(updatedList),
+        userEntriesByTournamentId = updatedEntries,
         joinedTournamentsById = updatedJoinedMap,
+        hiddenForMeIds = updatedHidden,
         selectedTournament = updatedSelected,
+        selectedTournamentEntries = if (updatedSelected == null) emptyList() else current.selectedTournamentEntries,
         modeLobbyCounts = computed.modeLobbyCounts,
         activeLobbyCount = computed.activeLobbyCount,
         activeFreeLobbyCount = computed.activeFreeLobbyCount,
@@ -375,6 +448,12 @@ class MatchesViewModel(
     }
     // Lightweight silent sync to reconcile authoritative ordering and slot counts
     loadPage(page = 0, append = false, silent = true)
+    if (event.eventType == "DELETE") {
+      val candidates = candidateUserIds()
+      if (candidates.isNotEmpty()) {
+        loadUserEntries(candidates.first(), candidates.getOrNull(1))
+      }
+    }
   }
 
   private fun applyRealtimeNoticeChange(event: RealtimeEvent.NoticeChanged) {
@@ -518,11 +597,10 @@ class MatchesViewModel(
       is RepoResult.Success -> {
         val rawCounts = res.data
         if (rawCounts.isNotEmpty()) {
-          val optimisticJoins = activeOptimisticJoins()
           _uiState.update { current ->
             val adjustedCounts = rawCounts.mapValues { (tid, count) ->
               val floor = maxOf(
-                if (current.userEntriesByTournamentId.containsKey(tid) || optimisticJoins.containsKey(tid)) 1 else 0,
+                if (current.userEntriesByTournamentId.containsKey(tid)) 1 else 0,
                 if (current.selectedTournament?.resolvedId() == tid) current.selectedTournamentEntries.size else 0,
               )
               maxOf(count, floor.toLong())
@@ -559,7 +637,6 @@ class MatchesViewModel(
   private suspend fun loadUserEntriesSync(
     cleanUserId: String,
     profileId: String? = currentProfileId,
-    guaranteedEntry: Pair<String, TournamentEntry>? = null,
   ) {
     if (!TournamentRepository.isValidUuid(cleanUserId)) return
     userEntriesMutex.withLock {
@@ -568,62 +645,86 @@ class MatchesViewModel(
           val fetchedMap = res.data
             .filter { TournamentRepository.isValidUuid(it.tournament_id) }
             .associateBy { it.tournament_id.trim() }
-          val optimistic = activeOptimisticJoins()
-          val entryMap = buildMap {
-            putAll(optimistic)
-            putAll(fetchedMap)
-            if (guaranteedEntry != null && !containsKey(guaranteedEntry.first)) {
-              put(guaranteedEntry.first, guaranteedEntry.second)
+          val joinedIds = fetchedMap.keys.distinct()
+
+          if (joinedIds.isEmpty()) {
+            _uiState.update { state ->
+              val computed = recomputeLobbyCounts(
+                current = state,
+                tournaments = state.tournaments,
+                hiddenOrJoinedIds = emptySet(),
+                modeFilter = state.selectedModeFilter,
+              )
+              state.copy(
+                userEntriesByTournamentId = emptyMap(),
+                joinedTournamentsById = emptyMap(),
+                hiddenForMeIds = emptySet(),
+                modeLobbyCounts = computed.modeLobbyCounts,
+                activeLobbyCount = computed.activeLobbyCount,
+                activeFreeLobbyCount = computed.activeFreeLobbyCount,
+              )
             }
-          }
-          val joinedIds = entryMap.keys.filter { TournamentRepository.isValidUuid(it) }
-
-          _uiState.update { state ->
-            val knownFromFeed = state.tournaments
-              .mapNotNull { item ->
-                TournamentRepository.resolveValidTournamentId(item)?.let { tid -> tid to item }
-              }
-              .toMap()
-            val mergedJoined = (state.joinedTournamentsById + knownFromFeed)
-              .filterKeys { entryMap.containsKey(it) }
-            val nextHidden = state.hiddenForMeIds + entryMap.keys
-            val computed = recomputeLobbyCounts(
-              current = state,
-              tournaments = state.tournaments,
-              hiddenOrJoinedIds = entryMap.keys + nextHidden,
-              modeFilter = state.selectedModeFilter,
-            )
-            state.copy(
-              userEntriesByTournamentId = entryMap,
-              joinedTournamentsById = mergedJoined,
-              hiddenForMeIds = nextHidden,
-              modeLobbyCounts = computed.modeLobbyCounts,
-              activeLobbyCount = computed.activeLobbyCount,
-              activeFreeLobbyCount = computed.activeFreeLobbyCount,
-            )
+            return@withLock
           }
 
-          if (joinedIds.isNotEmpty()) {
-            when (val tRes = tournamentRepository.fetchTournamentsByIds(joinedIds)) {
-              is RepoResult.Success -> {
-                val fetchedById = tRes.data.mapNotNull { item ->
-                  TournamentRepository.resolveValidTournamentId(item)?.let { tid ->
-                    val normalized = if (item.id == tid) item else item.copy(id = tid)
-                    tid to normalized
-                  }
-                }.toMap()
-                _uiState.update { state ->
-                  val userKeysLower = state.userEntriesByTournamentId.keys.map { it.lowercase() }.toSet()
-                  state.copy(
-                    joinedTournamentsById = (state.joinedTournamentsById + fetchedById).filterKeys {
-                      it.lowercase() in userKeysLower
-                    }
-                  )
+          when (val tRes = tournamentRepository.fetchTournamentsByIds(joinedIds)) {
+            is RepoResult.Success -> {
+              // Strictly replace joinedTournamentsById and prune orphan entries missing from live tournaments table.
+              val liveById = tRes.data.mapNotNull { item ->
+                TournamentRepository.resolveValidTournamentId(item)?.let { tid ->
+                  val normalized = if (item.id == tid) item else item.copy(id = tid)
+                  tid to normalized
                 }
+              }.toMap()
+              val liveKeysLower = liveById.keys.map { it.lowercase() }.toSet()
+              val liveEntries = fetchedMap.filterKeys { it.lowercase() in liveKeysLower }
+              val liveHidden = liveEntries.keys
+
+              _uiState.update { state ->
+                val computed = recomputeLobbyCounts(
+                  current = state,
+                  tournaments = state.tournaments,
+                  hiddenOrJoinedIds = liveHidden,
+                  modeFilter = state.selectedModeFilter,
+                )
+                state.copy(
+                  userEntriesByTournamentId = liveEntries,
+                  joinedTournamentsById = liveById,
+                  hiddenForMeIds = liveHidden,
+                  modeLobbyCounts = computed.modeLobbyCounts,
+                  activeLobbyCount = computed.activeLobbyCount,
+                  activeFreeLobbyCount = computed.activeFreeLobbyCount,
+                )
               }
-              is RepoResult.Error -> Unit
+              val validLiveIds = liveById.keys.toList()
+              if (validLiveIds.isNotEmpty()) {
+                fetchSlotCountsForIdsSync(validLiveIds)
+              }
             }
-            fetchSlotCountsForIdsSync(joinedIds)
+            is RepoResult.Error -> {
+              // Keep only entries matching currently known live tournaments; never show orphan rows.
+              _uiState.update { state ->
+                val knownLower = state.joinedTournamentsById.keys.map { it.lowercase() }.toSet()
+                val filteredEntries = fetchedMap.filterKeys { it.lowercase() in knownLower }
+                val filteredJoined = state.joinedTournamentsById.filterKeys { key ->
+                  filteredEntries.keys.any { it.equals(key, ignoreCase = true) }
+                }
+                val computed = recomputeLobbyCounts(
+                  current = state,
+                  tournaments = state.tournaments,
+                  hiddenOrJoinedIds = filteredEntries.keys,
+                  modeFilter = state.selectedModeFilter,
+                )
+                state.copy(
+                  userEntriesByTournamentId = filteredEntries,
+                  joinedTournamentsById = filteredJoined,
+                  hiddenForMeIds = filteredEntries.keys,
+                  modeLobbyCounts = computed.modeLobbyCounts,
+                  activeLobbyCount = computed.activeLobbyCount,
+                  activeFreeLobbyCount = computed.activeFreeLobbyCount,
+                )
+              }
+            }
           }
         }
         is RepoResult.Error -> Unit
@@ -708,17 +809,7 @@ class MatchesViewModel(
       when (entriesRes) {
         is RepoResult.Success -> {
           val candidates = candidateUserIds()
-          val optimisticEntry = activeOptimisticJoins()[cleanTournamentId]
-          val rawEntries = entriesRes.data
-          val mergedEntries = if (
-            optimisticEntry != null &&
-            rawEntries.none { it.id == optimisticEntry.id || (candidates.isNotEmpty() && it.matchesAnyUserId(candidates)) }
-          ) {
-            rawEntries + optimisticEntry
-          } else {
-            rawEntries
-          }
-          val sortedEntries = mergedEntries.sortedWith(
+          val sortedEntries = entriesRes.data.sortedWith(
             compareBy<TournamentEntry>({ it.slot_number ?: Int.MAX_VALUE }, { it.created_at ?: "" }, { it.id })
           )
           val liveCount = sortedEntries.size
@@ -747,18 +838,16 @@ class MatchesViewModel(
                 item
               }
             }
-            val fallbackKnownEntry = state.userEntriesByTournamentId[cleanTournamentId]
-            val effectiveUserParticipant = matchedUserParticipant ?: optimisticEntry
             val updatedUserEntries = when {
-              effectiveUserParticipant != null -> state.userEntriesByTournamentId + (cleanTournamentId to effectiveUserParticipant)
-              candidates.isNotEmpty() && optimisticEntry == null -> state.userEntriesByTournamentId - cleanTournamentId
+              matchedUserParticipant != null -> state.userEntriesByTournamentId + (cleanTournamentId to matchedUserParticipant)
+              candidates.isNotEmpty() -> state.userEntriesByTournamentId.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) }
               else -> state.userEntriesByTournamentId
             }
             val updatedJoinedMap = when {
-              effectiveUserParticipant != null && updatedTournament != null ->
-                state.joinedTournamentsById + (cleanTournamentId to updatedTournament)
-              candidates.isNotEmpty() && optimisticEntry == null && fallbackKnownEntry == null ->
-                state.joinedTournamentsById - cleanTournamentId
+              matchedUserParticipant != null && updatedTournament != null ->
+                state.joinedTournamentsById.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) } + (cleanTournamentId to updatedTournament)
+              candidates.isNotEmpty() && matchedUserParticipant == null ->
+                state.joinedTournamentsById.filterKeys { !it.equals(cleanTournamentId, ignoreCase = true) }
               else -> state.joinedTournamentsById
             }
             val computed = recomputeLobbyCounts(
@@ -1015,73 +1104,20 @@ class MatchesViewModel(
         is RepoResult.Success -> {
           val joinedEntry = res.data
           val remainingBalance = computeRemainingBalanceAfterJoin(walletBalance, entryFee).coerceAtLeast(0.0)
-          recentOptimisticJoins[cleanTournamentId] = System.currentTimeMillis() to joinedEntry
           detailsEpoch += 1L
           tournamentsPageJob?.cancel()
 
-          // Apply immediate enrolled entry, slot increment, joined maps, and lobby counts atomically
-          var updatedJoinedTournament = tournament
-          _uiState.update { state ->
-            val currentKnownCount = state.slotCountsByTournamentId[cleanTournamentId]?.toInt()
-              ?: tournament.resolvedJoinedCount()
-            val updatedEntries = if (state.selectedTournament?.resolvedId() == cleanTournamentId) {
-              (state.selectedTournamentEntries.filterNot { it.id == joinedEntry.id } + joinedEntry)
-                .sortedWith(compareBy<TournamentEntry>({ it.slot_number ?: Int.MAX_VALUE }, { it.created_at ?: "" }))
-            } else {
-              state.selectedTournamentEntries
-            }
-            val newFilledCount = if (state.selectedTournament?.resolvedId() == cleanTournamentId) {
-              maxOf(currentKnownCount + 1, updatedEntries.size)
-            } else {
-              currentKnownCount + 1
-            }
-            updatedJoinedTournament = tournament.copy(joined_slots = newFilledCount, joined_count = newFilledCount)
-            val updatedSelected = if (state.selectedTournament?.resolvedId() == cleanTournamentId) {
-              state.selectedTournament.copy(joined_slots = newFilledCount, joined_count = newFilledCount)
-            } else {
-              state.selectedTournament
-            }
-            val updatedTournaments = state.tournaments.map { item ->
-              if (item.resolvedId() == cleanTournamentId) {
-                item.copy(joined_slots = newFilledCount, joined_count = newFilledCount)
-              } else {
-                item
-              }
-            }
-            val nextUserEntries = state.userEntriesByTournamentId + (cleanTournamentId to joinedEntry)
-            val nextHiddenForMe = state.hiddenForMeIds + cleanTournamentId
-            val computed = recomputeLobbyCounts(
-              current = state,
-              tournaments = updatedTournaments,
-              hiddenOrJoinedIds = nextUserEntries.keys + nextHiddenForMe,
-              modeFilter = state.selectedModeFilter,
-            )
-
-            state.copy(
-              tournaments = updatedTournaments,
-              joinedTournamentsById = state.joinedTournamentsById + (cleanTournamentId to updatedJoinedTournament),
-              hiddenForMeIds = nextHiddenForMe,
-              selectedTournament = updatedSelected,
-              selectedTournamentEntries = updatedEntries,
-              userEntriesByTournamentId = nextUserEntries,
-              modeLobbyCounts = computed.modeLobbyCounts,
-              activeLobbyCount = computed.activeLobbyCount,
-              activeFreeLobbyCount = computed.activeFreeLobbyCount,
-              slotCountsByTournamentId = state.slotCountsByTournamentId + (cleanTournamentId to newFilledCount.toLong()),
-            )
-          }
-
-          // Refetch profiles, tournament_participants, tournaments, and wallet_transactions before closing sheet
+          // Refetch authoritative live tournaments, tournament_participants (and get_tournament_participants),
+          // profile, and wallet state directly from Supabase before closing the sheet.
           coroutineScope {
             val walletProfileJob = async {
-              runCatching { onSyncAfterJoin(updatedJoinedTournament, remainingBalance) }
+              runCatching { onSyncAfterJoin(tournament, remainingBalance) }
             }
             val userEntriesJob = async {
               runCatching {
                 loadUserEntriesSync(
                   cleanUserId = cleanUserId,
                   profileId = currentProfileId,
-                  guaranteedEntry = cleanTournamentId to joinedEntry,
                 )
               }
             }

@@ -273,6 +273,7 @@ class JoinEntryFlowTest {
       TournamentEntry(id = "e2", tournament_id = "t-early", user_id = "u1", slot_number = 1),
       TournamentEntry(id = "e3", tournament_id = "t-live", user_id = "u1", slot_number = 1),
       TournamentEntry(id = "e4", tournament_id = "t-done", user_id = "u1", slot_number = 4),
+      TournamentEntry(id = "e-ghost", tournament_id = "64f7356a-0000-0000-0000-000000000000", user_id = "u1", slot_number = 1),
     )
     val byId = listOf(tLate, tEarly, tLive, tDone).associateBy { it.id }
 
