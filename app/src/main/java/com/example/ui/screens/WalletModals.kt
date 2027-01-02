@@ -95,18 +95,21 @@ import com.example.ui.components.NeonOutlinedTextField
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.neonOuterGlow
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.GoldPodium
+import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 
@@ -476,11 +479,11 @@ fun QrDepositModal(
   val effectivePayeeTitle = selectedSlot?.label?.takeIf { it.isNotBlank() } ?: WalletRules.DEPOSIT_PAYEE_NAME
   val payeeInitial = effectivePayeeTitle.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "A"
 
-  // Design-system tokens for the pure black & electric cyan QR deposit modal
-  val modalBg = Color(0xFF070B10)
-  val qrCardBg = Color(0xFF0B121B)
-  val recessedBg = Color(0xFF04070B)
-  val cyanAccent = Color(0xFF00E5FF)
+  // Locked palette tokens for the #040D14 / #081A26 & #00D8FF QR deposit modal
+  val modalBg = PureBlack
+  val qrCardBg = NeonCard
+  val recessedBg = NeonInputFill
+  val cyanAccent = ElectricCyanNeon
   val cyanMuted = cyanAccent.copy(alpha = 0.28f)
   val dividerColor = cyanAccent.copy(alpha = 0.16f)
 
@@ -1058,11 +1061,11 @@ fun QrDepositModal(
             }
           }
 
-          // 5. Full-width Electric Cyan Glow Primary CTA
+          // 5. Full-width Action Blue Glow Primary CTA
           val ctaBrush = if (canSubmit) {
-            Brush.horizontalGradient(listOf(cyanAccent, Color(0xFF00B8D4)))
+            Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd))
           } else {
-            Brush.horizontalGradient(listOf(Color(0xFF0D1622), Color(0xFF0A121C)))
+            Brush.horizontalGradient(listOf(NeonCard, NeonInputFill))
           }
           Box(
             modifier = Modifier
@@ -1071,7 +1074,7 @@ fun QrDepositModal(
               .then(
                 if (canSubmit) {
                   Modifier.neonOuterGlow(
-                    glowColor = cyanAccent.copy(alpha = 0.36f),
+                    glowColor = ActionBlueStart.copy(alpha = 0.34f),
                     cornerRadius = 14.dp,
                     spread = 4.dp,
                     layers = 2,
@@ -1084,7 +1087,7 @@ fun QrDepositModal(
               .background(ctaBrush)
               .border(
                 width = 1.dp,
-                color = if (canSubmit) cyanAccent else cyanAccent.copy(alpha = 0.18f),
+                color = if (canSubmit) ActionBlueEnd else cyanAccent.copy(alpha = 0.18f),
                 shape = RoundedCornerShape(14.dp),
               )
               .clickable(enabled = canSubmit, onClick = onSubmit)
@@ -1102,11 +1105,11 @@ fun QrDepositModal(
               Text(
                 text = "Submit Deposit",
                 style = MaterialTheme.typography.titleSmall.copy(
-                  fontWeight = FontWeight.ExtraBold,
+                  fontWeight = FontWeight.Bold,
                   fontSize = 15.5.sp,
                   letterSpacing = 0.3.sp,
                 ),
-                color = if (canSubmit) Color(0xFF02060A) else TextMuted,
+                color = if (canSubmit) TextPrimary else TextMuted,
               )
             }
           }

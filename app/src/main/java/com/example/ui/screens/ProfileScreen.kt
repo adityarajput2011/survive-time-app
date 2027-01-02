@@ -115,8 +115,6 @@ import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
@@ -127,6 +125,9 @@ import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import coil.compose.AsyncImage
 import com.example.ui.viewmodel.AuthUiState
 import com.example.ui.viewmodel.MatchesUiState
@@ -437,7 +438,7 @@ fun ProfileScreen(
             ProfileStatCard(
               value = formatCurrency(winningsTotal),
               label = "Winnings",
-              iconTint = EmeraldVerified,
+              iconTint = VerifiedBlue,
               modifier = Modifier
                 .weight(1f)
                 .testTag("profile_stat_winnings"),
@@ -483,14 +484,14 @@ fun ProfileScreen(
               AnimatedVisibility(visible = authState.infoMessage != null) {
                 Surface(
                   shape = RoundedCornerShape(10.dp),
-                  color = EmeraldContainer,
-                  border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.6f)),
+                  color = VerifiedBlueContainer,
+                  border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.6f)),
                   modifier = Modifier.fillMaxWidth(),
                 ) {
                   Text(
                     text = authState.infoMessage.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = EmeraldVerified,
+                    color = ElectricCyanNeon,
                     modifier = Modifier.padding(12.dp),
                   )
                 }
@@ -764,9 +765,9 @@ fun ProfileScreen(
                 SupportChannelButton(
                   icon = Icons.AutoMirrored.Filled.Chat,
                   contentDescription = "WhatsApp Support",
-                  tint = EmeraldVerified,
-                  containerColor = Color(0xFF061E18),
-                  borderColor = EmeraldVerified.copy(alpha = 0.72f),
+                  tint = VerifiedBlue,
+                  containerColor = VerifiedBlueContainer,
+                  borderColor = VerifiedBlue.copy(alpha = 0.85f),
                   onClick = {
                     if (appConfig.supportWhatsapp.isNotBlank()) {
                       try {
@@ -780,6 +781,12 @@ fun ProfileScreen(
                   },
                   modifier = Modifier
                     .weight(1f)
+                    .neonOuterGlow(
+                      glowColor = VerifiedBlueGlow,
+                      cornerRadius = 12.dp,
+                      spread = 4.dp,
+                      layers = 2,
+                    )
                     .testTag("profile_support_chat_button"),
                 )
                 SupportChannelButton(
@@ -803,9 +810,9 @@ fun ProfileScreen(
                   SupportChannelButton(
                     icon = Icons.Filled.CameraAlt,
                     contentDescription = "Instagram Support",
-                    tint = Color(0xFFF472B6),
-                    containerColor = Color(0xFF210A1C),
-                    borderColor = Color(0xFFEC4899).copy(alpha = 0.78f),
+                    tint = ElectricCyanBright,
+                    containerColor = NeonCard,
+                    borderColor = ElectricCyanNeon.copy(alpha = 0.65f),
                     onClick = {
                       try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(appConfig.supportInstagram)))

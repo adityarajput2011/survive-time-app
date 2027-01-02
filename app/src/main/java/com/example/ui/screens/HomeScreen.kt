@@ -23,13 +23,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.HowToVote
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,7 +37,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,8 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -63,7 +60,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppConfig
@@ -74,23 +73,28 @@ import com.example.data.model.isFreeMatch
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.SpinningRefreshIconButton
+import com.example.ui.components.neonCrystalBorderBrush
+import com.example.ui.components.neonOuterGlow
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.DeepNeonBlue
 import com.example.ui.theme.DeepNeonBlueFill
-import com.example.ui.theme.ElectricBlueCta
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
-import com.example.ui.theme.NeonCardInnerGlow
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonElevated
-import com.example.ui.theme.NeonSurface
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import com.example.ui.viewmodel.MatchesUiState
 
 private data class PollOptionItem(
@@ -198,15 +202,16 @@ fun HomeScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      // 1. NOTICE Bar (Speaker icon + NOTICE (N) pill + headline + > chevron)
+      // 1. NOTICE Bar (Speaker icon + NOTICE (N) pill + non-clipping marquee + > chevron)
       item {
         NeonGlowCard(
           onClick = { showNoticesDialog = true },
           cornerRadius = 14.dp,
           containerColor = NeonCard,
-          borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
+          borderBrush = neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.72f),
           borderWidth = 1.dp,
           outerGlowColor = NeonCardOuterGlow,
+          secondaryGlowColor = NeonPurpleGlow,
           modifier = Modifier
             .fillMaxWidth()
             .testTag("home_notice_ticker"),
@@ -216,17 +221,17 @@ fun HomeScreen(
               .fillMaxWidth()
               .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
           ) {
             Surface(
               shape = RoundedCornerShape(8.dp),
               color = DeepNeonBlueFill,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+              border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.62f)),
             ) {
               Icon(
                 imageVector = Icons.Filled.Campaign,
                 contentDescription = "Notice",
-                tint = ElectricCyanBright,
+                tint = ElectricSkyCyan,
                 modifier = Modifier
                   .padding(6.dp)
                   .size(16.dp),
@@ -236,39 +241,52 @@ fun HomeScreen(
             Surface(
               shape = RoundedCornerShape(999.dp),
               color = PureBlack,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+              border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.88f, purpleAlpha = 0.74f)),
             ) {
               Text(
                 text = "NOTICE (${noticesList.size})",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = ElectricCyanBright,
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 11.5.sp,
+                  letterSpacing = 0.5.sp,
+                ),
+                color = ElectricSkyCyan,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
               )
             }
 
             Text(
               text = primaryHeadline,
-              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-              color = Color.White,
+              style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+              ),
+              color = TextPrimary,
               maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Clip,
               modifier = Modifier
                 .weight(1f)
-                .basicMarquee(iterations = Int.MAX_VALUE),
+                .basicMarquee(
+                  iterations = Int.MAX_VALUE,
+                  initialDelayMillis = 700,
+                  velocity = 34.dp,
+                ),
             )
 
             Icon(
               imageVector = Icons.Filled.ChevronRight,
               contentDescription = "View Notices",
-              tint = ElectricCyanNeon,
+              tint = ElectricSkyCyan,
               modifier = Modifier.size(18.dp),
             )
           }
         }
       }
 
-      // 2. PLAY & COMPETE Header with Refresh Button
+      // 2. PLAY & COMPETE Header with Trophy icon & Refresh Button
       item {
         Row(
           modifier = Modifier
@@ -277,16 +295,25 @@ fun HomeScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Column {
-            Text(
-              text = "PLAY & COMPETE",
-              style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-              color = Color.White,
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.EmojiEvents,
+              contentDescription = null,
+              tint = ElectricCyanNeon,
+              modifier = Modifier.size(20.dp),
             )
             Text(
-              text = appConfig.tagline,
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
+              text = "PLAY & COMPETE",
+              style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+              ),
+              color = TextPrimary,
+              maxLines = 1,
             )
           }
 
@@ -294,20 +321,16 @@ fun HomeScreen(
             isRefreshing = isRefreshing,
             onClick = onRefresh,
             contentDescription = "Refresh Home",
-            tint = ElectricCyan,
-            boxed = true,
-            boxColor = NeonElevated,
-            boxBorderColor = ElectricCyan.copy(alpha = 0.7f),
-            iconPadding = 9.dp,
-            cornerRadius = 12.dp,
+            tint = ElectricCyanNeon,
+            boxed = false,
             modifier = Modifier.testTag("home_refresh_button"),
           )
         }
       }
 
-      // 3. Large Banner Card: ALL MATCHES (uses attached image ONLY here)
+      // 3. Large Banner Card: ALL MATCHES
       item {
-        val bannerToneFilter = androidx.compose.runtime.remember {
+        val bannerToneFilter = remember {
           val satMatrix = ColorMatrix().apply { setToSaturation(0.95f) }
           val scale = 0.92f * 0.98f
           val translate = (1f - 0.98f) * 0.5f * 255f
@@ -326,88 +349,128 @@ fun HomeScreen(
         NeonGlowCard(
           onClick = onOpenAllMatches,
           cornerRadius = 20.dp,
-          borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
+          containerColor = NeonCard,
+          borderBrush = neonCrystalBorderBrush(cyanAlpha = 0.82f, purpleAlpha = 0.70f),
           borderWidth = 1.dp,
           outerGlowColor = NeonCardOuterGlow,
+          secondaryGlowColor = NeonPurpleGlow,
           modifier = Modifier
             .fillMaxWidth()
-            .height(206.dp)
+            .height(216.dp)
             .testTag("home_all_matches_card"),
         ) {
-          Box(modifier = Modifier.fillMaxSize()) {
-            val customAllMatchesUrl = matchesState.modeBannerUrls[ArenaModeCatalog.ALL_MATCHES_BANNER_KEY]
-              ?.takeIf { it.isNotBlank() }
-            val allMatchesFallback = painterResource(R.drawable.img_all_matches_banner)
-            AsyncImage(
-              model = customAllMatchesUrl ?: R.drawable.img_all_matches_banner,
-              contentDescription = "All Matches Arena Banner",
-              placeholder = allMatchesFallback,
-              error = allMatchesFallback,
-              contentScale = ContentScale.Crop,
-              colorFilter = bannerToneFilter,
-              modifier = Modifier.fillMaxSize(),
-            )
-
-            // Subtle dark bottom gradient scrim so ALL MATCHES & OPEN MODES stay crisp without blown-out highlights
+          Column(modifier = Modifier.fillMaxSize()) {
             Box(
               modifier = Modifier
-                .fillMaxSize()
-                .background(
-                  Brush.verticalGradient(
-                    colorStops = arrayOf(
-                      0.0f to Color.Transparent,
-                      0.50f to Color.Transparent,
-                      0.78f to PureBlack.copy(alpha = 0.48f),
-                      1.0f to PureBlack.copy(alpha = 0.80f),
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+            ) {
+              val customAllMatchesUrl = matchesState.modeBannerUrls[ArenaModeCatalog.ALL_MATCHES_BANNER_KEY]
+                ?.takeIf { it.isNotBlank() }
+              val allMatchesFallback = previewAllMatchesPainter ?: painterResource(R.drawable.img_all_matches_banner)
+              AsyncImage(
+                model = customAllMatchesUrl ?: R.drawable.img_all_matches_banner,
+                contentDescription = "All Matches Arena Banner",
+                placeholder = allMatchesFallback,
+                error = allMatchesFallback,
+                contentScale = ContentScale.Crop,
+                colorFilter = bannerToneFilter,
+                modifier = Modifier.fillMaxSize(),
+              )
+
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .background(
+                    Brush.verticalGradient(
+                      colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        1.0f to NeonCard.copy(alpha = 0.85f),
+                      )
                     )
                   )
-                )
-            )
+              )
 
-            Column(
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = PureBlack.copy(alpha = 0.80f),
+                border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.65f)),
+                modifier = Modifier
+                  .align(Alignment.TopStart)
+                  .padding(14.dp),
+              ) {
+                Text(
+                  text = "$totalTournaments LOBBIES",
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp,
+                    letterSpacing = 0.5.sp,
+                  ),
+                  color = TextSecondary,
+                  maxLines = 1,
+                  softWrap = false,
+                  modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                )
+              }
+            }
+
+            Row(
               modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-              verticalArrangement = Arrangement.SpaceBetween,
+                .fillMaxWidth()
+                .background(NeonCard)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 Surface(
-                  shape = RoundedCornerShape(12.dp),
-                  color = PureBlack.copy(alpha = 0.72f),
-                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+                  shape = RoundedCornerShape(10.dp),
+                  color = DeepNeonBlueFill,
+                  border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.68f, purpleAlpha = 0.55f)),
                 ) {
-                  Text(
-                    text = "$totalTournaments LOBBIES",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = ElectricCyanNeon,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  Icon(
+                    imageVector = Icons.Filled.EmojiEvents,
+                    contentDescription = null,
+                    tint = ElectricSkyCyan,
+                    modifier = Modifier
+                      .padding(8.dp)
+                      .size(18.dp),
                   )
                 }
+                Text(
+                  text = "ALL MATCHES",
+                  style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                  ),
+                  color = TextPrimary,
+                  maxLines = 1,
+                )
               }
 
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.62f)),
+                modifier = Modifier.neonOuterGlow(
+                  glowColor = ActionBlueStart.copy(alpha = 0.30f),
+                  cornerRadius = 12.dp,
+                  spread = 2.dp,
+                  layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
+                ),
               ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = "ALL MATCHES",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = Color.White,
-                  )
-                }
-
                 Box(
                   modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
                     .background(
                       Brush.horizontalGradient(
-                        colors = listOf(ElectricCyanNeon, ElectricBlueCta)
+                        colors = listOf(ActionBlueStart, ActionBlueEnd)
                       )
                     )
                     .padding(horizontal = 14.dp, vertical = 9.dp),
@@ -418,14 +481,20 @@ fun HomeScreen(
                   ) {
                     Text(
                       text = "OPEN MODES",
-                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                      color = Color.White,
+                      style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        letterSpacing = 0.5.sp,
+                      ),
+                      color = TextPrimary,
+                      maxLines = 1,
+                      softWrap = false,
                     )
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                       contentDescription = "Open Modes",
-                      tint = Color.White,
-                      modifier = Modifier.size(16.dp),
+                      tint = TextPrimary,
+                      modifier = Modifier.size(15.dp),
                     )
                   }
                 }
@@ -435,9 +504,9 @@ fun HomeScreen(
         }
       }
 
-      // 4. Large Banner Card: FREE MATCH (with attached image banner)
+      // 4. Large Banner Card: FREE MATCH
       item {
-        val bannerToneFilter = androidx.compose.runtime.remember {
+        val bannerToneFilter = remember {
           val satMatrix = ColorMatrix().apply { setToSaturation(0.95f) }
           val scale = 0.92f * 0.98f
           val translate = (1f - 0.98f) * 0.5f * 255f
@@ -456,97 +525,133 @@ fun HomeScreen(
         NeonGlowCard(
           onClick = onOpenFreeMatches,
           cornerRadius = 20.dp,
-          borderColor = ElectricCyanNeon.copy(alpha = 0.72f),
+          containerColor = NeonCard,
+          borderBrush = neonCrystalBorderBrush(cyanAlpha = 0.82f, purpleAlpha = 0.70f),
           borderWidth = 1.dp,
           outerGlowColor = NeonCardOuterGlow,
+          secondaryGlowColor = NeonPurpleGlow,
           modifier = Modifier
             .fillMaxWidth()
-            .height(180.dp)
+            .height(200.dp)
             .testTag("home_free_match_card"),
         ) {
-          Box(modifier = Modifier.fillMaxSize()) {
-            val freeMatchFallback = painterResource(R.drawable.img_free_match_banner)
-            AsyncImage(
-              model = R.drawable.img_free_match_banner,
-              contentDescription = "Free Match Banner",
-              placeholder = freeMatchFallback,
-              error = freeMatchFallback,
-              contentScale = ContentScale.Crop,
-              colorFilter = bannerToneFilter,
-              modifier = Modifier.fillMaxSize(),
-            )
-
-            // Dark bottom gradient scrim
+          Column(modifier = Modifier.fillMaxSize()) {
             Box(
               modifier = Modifier
-                .fillMaxSize()
-                .background(
-                  Brush.verticalGradient(
-                    colorStops = arrayOf(
-                      0.0f to Color.Transparent,
-                      0.50f to Color.Transparent,
-                      0.78f to PureBlack.copy(alpha = 0.48f),
-                      1.0f to PureBlack.copy(alpha = 0.80f),
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+            ) {
+              val freeMatchFallback = painterResource(R.drawable.img_free_match_banner)
+              AsyncImage(
+                model = R.drawable.img_free_match_banner,
+                contentDescription = "Free Match Banner",
+                placeholder = freeMatchFallback,
+                error = freeMatchFallback,
+                contentScale = ContentScale.Crop,
+                colorFilter = bannerToneFilter,
+                modifier = Modifier.fillMaxSize(),
+              )
+
+              Box(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .background(
+                    Brush.verticalGradient(
+                      colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        1.0f to NeonCard.copy(alpha = 0.85f),
+                      )
                     )
                   )
-                )
-            )
+              )
 
-            Column(
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = PureBlack.copy(alpha = 0.80f),
+                border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.65f)),
+                modifier = Modifier
+                  .align(Alignment.TopStart)
+                  .padding(14.dp),
+              ) {
+                Text(
+                  text = if (freeMatchesCount > 0) "$freeMatchesCount AVAILABLE" else "FREE TO PLAY",
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp,
+                    letterSpacing = 0.5.sp,
+                  ),
+                  color = TextSecondary,
+                  maxLines = 1,
+                  softWrap = false,
+                  modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                )
+              }
+            }
+
+            Row(
               modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-              verticalArrangement = Arrangement.SpaceBetween,
+                .fillMaxWidth()
+                .background(NeonCard)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 Surface(
-                  shape = RoundedCornerShape(12.dp),
-                  color = PureBlack.copy(alpha = 0.72f),
-                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+                  shape = RoundedCornerShape(10.dp),
+                  color = VerifiedBlueContainer,
+                  border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.62f)),
+                  modifier = Modifier.neonOuterGlow(
+                    glowColor = VerifiedBlueGlow,
+                    cornerRadius = 10.dp,
+                    spread = 2.dp,
+                    layers = 2,
+                    secondaryGlowColor = NeonPurpleGlow,
+                  ),
                 ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.Bolt,
-                      contentDescription = null,
-                      tint = ElectricCyanBright,
-                      modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                      text = if (freeMatchesCount > 0) "$freeMatchesCount AVAILABLE" else "FREE TO PLAY",
-                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                      color = ElectricCyanBright,
-                    )
-                  }
-                }
-              }
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = "FREE MATCH",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = Color.White,
+                  Icon(
+                    imageVector = Icons.Filled.CardGiftcard,
+                    contentDescription = null,
+                    tint = ElectricSkyCyan,
+                    modifier = Modifier
+                      .padding(8.dp)
+                      .size(18.dp),
                   )
                 }
+                Text(
+                  text = "FREE MATCH",
+                  style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                  ),
+                  color = TextPrimary,
+                  maxLines = 1,
+                )
+              }
 
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.62f)),
+                modifier = Modifier.neonOuterGlow(
+                  glowColor = ActionBlueStart.copy(alpha = 0.30f),
+                  cornerRadius = 12.dp,
+                  spread = 2.dp,
+                  layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
+                ),
+              ) {
                 Box(
                   modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
                     .background(
                       Brush.horizontalGradient(
-                        colors = listOf(ElectricCyanNeon, ElectricBlueCta)
+                        colors = listOf(ActionBlueStart, ActionBlueEnd)
                       )
                     )
                     .padding(horizontal = 14.dp, vertical = 9.dp),
@@ -557,14 +662,20 @@ fun HomeScreen(
                   ) {
                     Text(
                       text = "VIEW FREE",
-                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                      color = Color.White,
+                      style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        letterSpacing = 0.5.sp,
+                      ),
+                      color = TextPrimary,
+                      maxLines = 1,
+                      softWrap = false,
                     )
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                       contentDescription = "View Free Matches",
-                      tint = Color.White,
-                      modifier = Modifier.size(16.dp),
+                      tint = TextPrimary,
+                      modifier = Modifier.size(15.dp),
                     )
                   }
                 }
@@ -614,7 +725,7 @@ fun HomeScreen(
                 Text(
                   text = "CUSTOMER SUPPORT",
                   style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                  color = Color.White,
+                  color = TextPrimary,
                 )
                 Text(
                   text = "Need help with deposits, room IDs, or disputes?",
@@ -634,7 +745,7 @@ fun HomeScreen(
               Text(
                 text = "CONTACT SUPPORT",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = TextPrimary,
               )
             }
           }

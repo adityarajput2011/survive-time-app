@@ -307,7 +307,20 @@ data class WalletRequest(
   val escrow_deducted: Boolean? = null,
   val idempotency_key: String? = null,
   val created_at: String? = null,
-)
+  val redeem_code: String? = null,
+) {
+  fun resolvedRedeemCode(): String? {
+    val direct = redeem_code?.trim()?.takeIf { it.isNotEmpty() }
+    if (direct != null) return direct
+    if (type.equals("withdrawal", ignoreCase = true)) {
+      val fallbackRef = utr_reference?.trim()?.takeIf {
+        it.isNotEmpty() && !it.startsWith("REDEEM", ignoreCase = true)
+      }
+      if (fallbackRef != null) return fallbackRef
+    }
+    return null
+  }
+}
 
 /**
  * Client-side wallet request submission payload.
@@ -346,12 +359,13 @@ data class WalletLedgerEntry(
   val match_time: String? = null,
   val status: String? = null,
   val request_id: String? = null,
+  val utr_ref: String? = null,
   val created_at: String? = null,
 ) {
   fun resolvedDirection(): String {
     val raw = direction.trim().ifBlank { type?.trim().orEmpty() }.lowercase()
     return when (raw) {
-      "credit", "deposit", "refund", "winning", "winnings", "payout" -> "credit"
+      "credit", "deposit", "refund", "winning", "winnings", "payout", "prize" -> "credit"
       else -> "debit"
     }
   }
@@ -360,6 +374,7 @@ data class WalletLedgerEntry(
     return title?.trim()?.takeIf { it.isNotEmpty() }
       ?: reason?.trim()?.takeIf { it.isNotEmpty() }
       ?: description?.trim()?.takeIf { it.isNotEmpty() }
+      ?: utr_ref?.trim()?.takeIf { it.isNotEmpty() }
   }
 }
 
@@ -411,20 +426,13 @@ data class TournamentParticipantUpdateRequest(
 @JsonClass(generateAdapter = true)
 data class WalletTransactionInsertRequest(
   val user_id: String,
-  val direction: String = "credit",
-  val type: String = "credit",
-  val bucket: String = "winnings",
-  val amount: Double,
-  val balance_after: Double? = null,
-  val title: String? = null,
-  val subtitle: String? = null,
-  val reason: String? = null,
-  val description: String? = null,
   val tournament_id: String? = null,
-  val mode: String? = null,
-  val created_by: String? = null,
+  val type: String = "deposit",
+  val status: String = "completed",
+  val amount: Int,
+  val utr_ref: String? = null,
   val created_at: String? = null,
-  val match_time: String? = null,
+  val request_id: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -448,6 +456,11 @@ data class AdminAdjustWalletRpcRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class AdminDeleteTournamentRpcRequest(
+  val p_tournament_id: String,
+)
+
+@JsonClass(generateAdapter = true)
 data class RequestWithdrawalEscrowRpcRequest(
   val p_amount: Double,
   val p_destination: String,
@@ -457,7 +470,27 @@ data class RequestWithdrawalEscrowRpcRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class WalletRequestRedeemCodeUpdate(
+  val redeem_code: String? = null,
+  val admin_note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WalletRequestUtrFallbackUpdate(
+  val utr_reference: String? = null,
+  val admin_note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class AdminModerateWalletRequestRpcRequest(
+  val p_request_id: String,
+  val p_status: String,
+  val p_admin_note: String? = null,
+  val p_redeem_code: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminModerateWalletRequest3ArgRpcRequest(
   val p_request_id: String,
   val p_status: String,
   val p_admin_note: String? = null,

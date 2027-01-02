@@ -109,6 +109,7 @@ import com.example.data.repository.isAuthorizedAdminProfile
 import com.example.ui.components.PulseReticleLogo
 import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
+import com.example.ui.components.neonCrystalBorderBrush
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.screens.AdminStatsScreen
 import com.example.ui.screens.AuthScreen
@@ -125,15 +126,19 @@ import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonElevated
+import com.example.ui.theme.NeonPurple
+import com.example.ui.theme.NeonPurpleBright
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.NeonSurface
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.SurviveTimeTheme
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.AdminStatsViewModel
 import com.example.ui.viewmodel.AuthViewModel
@@ -309,7 +314,6 @@ fun SurviveTimeRoot(
   val leaderboardState by leaderboardViewModel.uiState.collectAsStateWithLifecycle()
   val walletState by walletViewModel.uiState.collectAsStateWithLifecycle()
   val adminStatsState by adminStatsViewModel.uiState.collectAsStateWithLifecycle()
-  val firestoreTelemetry by container.firestoreConfigRepository.telemetry.collectAsStateWithLifecycle()
   val pollVote by container.sessionStore.pollVoteFlow.collectAsStateWithLifecycle(initialValue = null)
   val savedPlayerName by container.sessionStore.playerNameFlow(authState.userId).collectAsStateWithLifecycle(initialValue = null)
 
@@ -593,7 +597,7 @@ fun SurviveTimeRoot(
                   icon = dest.icon,
                   isSelected = isSelected,
                   contentDescription = label,
-                  tint = if (isSelected) ElectricCyanNeon else Color(0xFF9CA3AF),
+                  tint = if (isSelected) ElectricCyanNeon else TextMuted,
                 )
               },
               label = { Text(label, style = MaterialTheme.typography.labelSmall) },
@@ -601,8 +605,8 @@ fun SurviveTimeRoot(
                 selectedIconColor = ElectricCyanNeon,
                 selectedTextColor = ElectricCyanNeon,
                 indicatorColor = Color.Transparent,
-                unselectedIconColor = Color(0xFF9CA3AF),
-                unselectedTextColor = Color(0xFF9CA3AF),
+                unselectedIconColor = TextMuted,
+                unselectedTextColor = TextMuted,
               ),
               modifier = Modifier.testTag(dest.testTag),
             )
@@ -619,7 +623,7 @@ fun SurviveTimeRoot(
           if (showTopHeader) {
             TopAppBar(
               title = {
-                // Top bar left: Cyan-bordered avatar circle + bold "SURVIVE TIME" and IGN below
+                // Top bar left: Dual-tone cyan/purple avatar circle + bold "SURVIVE TIME" and IGN below
                 Row(
                   modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
@@ -632,15 +636,19 @@ fun SurviveTimeRoot(
                 ) {
                   Surface(
                     shape = CircleShape,
-                    color = DeepNeonBlueFill,
-                    border = BorderStroke(1.5.dp, ElectricCyanNeon),
+                    color = NeonCard,
+                    border = BorderStroke(
+                      1.2.dp,
+                      neonCrystalBorderBrush(cyanAlpha = 0.90f, purpleAlpha = 0.78f),
+                    ),
                     modifier = Modifier
                       .size(40.dp)
                       .neonOuterGlow(
                         glowColor = NeonCardOuterGlow,
                         cornerRadius = 20.dp,
-                        spread = 3.dp,
+                        spread = 2.5.dp,
                         layers = 2,
+                        secondaryGlowColor = NeonPurpleGlow,
                       ),
                   ) {
                     Box(
@@ -650,7 +658,7 @@ fun SurviveTimeRoot(
                       Icon(
                         imageVector = Icons.Outlined.Person,
                         contentDescription = "Player Profile",
-                        tint = ElectricCyanNeon,
+                        tint = ElectricSkyCyan,
                         modifier = Modifier.size(20.dp),
                       )
                       val avatarUrl = authState.profile?.avatar_url?.takeIf { it.isNotBlank() }
@@ -667,26 +675,23 @@ fun SurviveTimeRoot(
                     }
                   }
                   Column {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                      Text(
-                        text = "SURVIVE",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = Color.White,
-                        maxLines = 1,
-                      )
-                      Text(
-                        text = "TIME",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = ElectricCyanNeon,
-                        maxLines = 1,
-                      )
-                    }
+                    Text(
+                      text = "SURVIVE TIME",
+                      style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        letterSpacing = 0.8.sp,
+                      ),
+                      color = ElectricSkyCyan,
+                      maxLines = 1,
+                      softWrap = false,
+                    )
                     Text(
                       text = playerIgn.uppercase(),
-                      style = MaterialTheme.typography.labelSmall,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        letterSpacing = 0.7.sp,
+                      ),
                       color = TextSecondary,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
@@ -706,14 +711,18 @@ fun SurviveTimeRoot(
                     onClick = { showNotificationsDialog = true },
                     shape = CircleShape,
                     color = NeonCard,
-                    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+                    border = BorderStroke(
+                      1.1.dp,
+                      neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.74f),
+                    ),
                     modifier = Modifier
                       .size(40.dp)
                       .neonOuterGlow(
                         glowColor = NeonCardOuterGlow,
                         cornerRadius = 20.dp,
-                        spread = 3.5.dp,
+                        spread = 2.5.dp,
                         layers = 2,
+                        secondaryGlowColor = NeonPurpleGlow,
                       )
                       .testTag("topbar_notifications_button"),
                   ) {
@@ -721,38 +730,42 @@ fun SurviveTimeRoot(
                       Icon(
                         imageVector = Icons.Filled.Notifications,
                         contentDescription = "Notifications",
-                        tint = ElectricCyanBright,
+                        tint = ElectricSkyCyan,
                         modifier = Modifier.size(19.dp),
                       )
                     }
                   }
                 }
 
-                // Wallet balance pill on the right with crisp 1px cyan border + tight glow
+                // Wallet balance pill on the right with sharp dual-tone cyan/purple border + tight bloom
                 Surface(
                   onClick = { navController.navigate(NavRoutes.WALLET) },
                   shape = RoundedCornerShape(12.dp),
                   color = NeonCard,
-                  border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.75f)),
+                  border = BorderStroke(
+                    1.1.dp,
+                    neonCrystalBorderBrush(cyanAlpha = 0.88f, purpleAlpha = 0.76f),
+                  ),
                   modifier = Modifier
                     .padding(end = 12.dp)
                     .neonOuterGlow(
                       glowColor = NeonCardOuterGlow,
                       cornerRadius = 12.dp,
-                      spread = 3.5.dp,
+                      spread = 2.5.dp,
                       layers = 2,
+                      secondaryGlowColor = NeonPurpleGlow,
                     )
                     .testTag("topbar_wallet_pill"),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
                     Icon(
                       imageVector = Icons.Filled.AccountBalanceWallet,
                       contentDescription = "Wallet Balance",
-                      tint = ElectricCyanBright,
+                      tint = ElectricSkyCyan,
                       modifier = Modifier.size(16.dp),
                     )
                     if (authState.isLoadingProfile && authState.profile == null) {
@@ -764,8 +777,13 @@ fun SurviveTimeRoot(
                     } else {
                       Text(
                         text = formatCurrency(authState.profile?.wallet_balance ?: 0.0),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 14.5.sp,
+                        ),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
                       )
                     }
                   }
@@ -972,8 +990,6 @@ fun SurviveTimeRoot(
               AdminStatsScreen(
                 state = adminStatsState,
                 appConfig = appConfig,
-                telemetry = firestoreTelemetry,
-                isOffPeakIstNow = container.firestoreConfigRepository.isOffPeakIstWindowNow(),
                 onSetVerifyMode = adminStatsViewModel::setVerifyMode,
                 onVerifyUnlock = adminStatsViewModel::verifyAndUnlock,
                 onLockAdmin = adminStatsViewModel::lockAdmin,
@@ -982,18 +998,6 @@ fun SurviveTimeRoot(
                 onSelectDepositStatusFilter = adminStatsViewModel::selectDepositStatusFilter,
                 onSelectWithdrawStatusFilter = adminStatsViewModel::selectWithdrawStatusFilter,
                 onRefresh = { adminStatsViewModel.loadDashboard(silent = false, isManualRefresh = true) },
-                onRefreshTelemetry = {
-                  scope.launch {
-                    container.firestoreConfigRepository.refreshAppConfigs()
-                    snackbarHostState.showSnackbar("Firestore config synced.")
-                  }
-                },
-                onToggleOffPeakOverride = container.firestoreConfigRepository::setOffPeakCleanupOverride,
-                onCleanConfigLogsNote = {
-                  scope.launch {
-                    snackbarHostState.showSnackbar("Config logs retention checked (Spark 20k/day quota safe).")
-                  }
-                },
                 onCreateTournament = { payload ->
                   adminStatsViewModel.createTournament(
                     title = payload.title,
@@ -1035,16 +1039,23 @@ fun SurviveTimeRoot(
                   )
                 },
                 onDeleteTournament = { id ->
-                  adminStatsViewModel.deleteTournament(id)
-                  matchesViewModel.refresh(silent = true)
+                  adminStatsViewModel.deleteTournament(
+                    tournamentId = id,
+                    onSuccess = {
+                      matchesViewModel.refresh(silent = true)
+                      authViewModel.refreshProfile(silent = true)
+                      walletViewModel.loadRequests(authState.userId, silent = true)
+                    },
+                  )
                 },
                 onOpenTournamentPlayers = adminStatsViewModel::openTournamentPlayers,
                 onCloseTournamentPlayers = adminStatsViewModel::closeTournamentPlayers,
-                onModerateWalletRequest = { id, newStatus, adminNote ->
+                onModerateWalletRequest = { id, newStatus, adminNote, redeemCode ->
                   adminStatsViewModel.moderateWalletRequest(
                     requestId = id,
                     newStatus = newStatus,
                     adminNote = adminNote,
+                    redeemCode = redeemCode,
                     onSuccess = { updated, message ->
                       scope.launch { snackbarHostState.showSnackbar(message) }
                       if (updated.user_id == authState.userId || updated.user_id == authState.profile?.id) {
@@ -1252,13 +1263,26 @@ private fun SurviveTimeBottomNavBar(
   isRouteSelected: (String) -> Boolean,
   onSelectRoute: (String) -> Unit,
 ) {
-  val inactiveColor = Color(0xFF9CA3AF)
+  val inactiveColor = TextMuted
   Surface(
     color = NeonSurface,
     tonalElevation = 0.dp,
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-      HorizontalDivider(thickness = 1.dp, color = NeonCardBorder.copy(alpha = 0.55f))
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(1.dp)
+          .background(
+            Brush.horizontalGradient(
+              colors = listOf(
+                ElectricCyanNeon.copy(alpha = 0.55f),
+                NeonPurple.copy(alpha = 0.65f),
+                ElectricCyanNeon.copy(alpha = 0.55f),
+              )
+            )
+          )
+      )
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -1269,7 +1293,7 @@ private fun SurviveTimeBottomNavBar(
         destinations.forEach { dest ->
           val isSelected = isRouteSelected(dest.route)
           val label = stringResource(dest.labelRes)
-          val itemColor = if (isSelected) ElectricCyanNeon else inactiveColor
+          val itemColor = if (isSelected) ElectricSkyCyan else inactiveColor
 
           Box(
             modifier = Modifier
@@ -1286,24 +1310,28 @@ private fun SurviveTimeBottomNavBar(
             if (isSelected) {
               Canvas(modifier = Modifier.fillMaxSize()) {
                 drawRect(
-                  brush = Brush.radialGradient(
+                  brush = Brush.verticalGradient(
                     colors = listOf(
-                      ElectricCyanNeon.copy(alpha = 0.28f),
-                      ElectricCyanNeon.copy(alpha = 0.08f),
+                      ElectricCyanNeon.copy(alpha = 0.14f),
+                      NeonPurple.copy(alpha = 0.06f),
                       Color.Transparent,
                     ),
-                    center = Offset(size.width / 2f, size.height * 0.14f),
-                    radius = size.width * 0.78f,
+                    startY = 0f,
+                    endY = size.height * 0.55f,
                   )
                 )
               }
               Box(
                 modifier = Modifier
                   .align(Alignment.TopCenter)
-                  .width(38.dp)
-                  .height(3.dp)
+                  .width(40.dp)
+                  .height(2.5.dp)
                   .clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
-                  .background(ElectricCyanNeon)
+                  .background(
+                    Brush.horizontalGradient(
+                      colors = listOf(ElectricCyanNeon, NeonPurpleBright)
+                    )
+                  )
               )
             }
 

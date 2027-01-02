@@ -118,7 +118,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppConfig
 import com.example.data.model.BannedPhone
-import com.example.data.model.FirestoreTelemetrySnapshot
 import com.example.data.model.Profile
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
@@ -147,9 +146,9 @@ import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.NeonCard
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonElevated
@@ -167,7 +166,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val ADMIN_OBSIDIAN_BG = Color(0xFF04070C)
+private val ADMIN_OBSIDIAN_BG = PureBlack
 
 private val ADMIN_MATCH_FILTER_CHIPS = listOf(
   null to "All",
@@ -186,8 +185,6 @@ private val ADMIN_MATCH_FILTER_CHIPS = listOf(
 fun AdminStatsScreen(
   state: AdminStatsUiState,
   appConfig: AppConfig = AppConfig.DEFAULT,
-  telemetry: FirestoreTelemetrySnapshot = FirestoreTelemetrySnapshot(),
-  isOffPeakIstNow: Boolean = true,
   onSetVerifyMode: (AdminVerifyMode) -> Unit,
   onVerifyUnlock: (String) -> Unit,
   onLockAdmin: () -> Unit,
@@ -196,9 +193,6 @@ fun AdminStatsScreen(
   onSelectDepositStatusFilter: (WalletModerationFilter) -> Unit = {},
   onSelectWithdrawStatusFilter: (WalletModerationFilter) -> Unit = {},
   onRefresh: () -> Unit,
-  onRefreshTelemetry: () -> Unit = {},
-  onToggleOffPeakOverride: (Boolean) -> Unit = {},
-  onCleanConfigLogsNote: () -> Unit = {},
   onCreateTournament: (AdminTournamentFormPayload) -> Unit,
   onUpdateTournament: (id: String, payload: AdminTournamentFormPayload) -> Unit,
   onUpdateRoom: (id: String, roomId: String, roomPassword: String) -> Unit,
@@ -206,7 +200,7 @@ fun AdminStatsScreen(
   onDeleteTournament: (id: String) -> Unit,
   onOpenTournamentPlayers: (Tournament) -> Unit,
   onCloseTournamentPlayers: () -> Unit,
-  onModerateWalletRequest: (id: String, newStatus: String, adminNote: String?) -> Unit,
+  onModerateWalletRequest: (id: String, newStatus: String, adminNote: String?, redeemCode: String?) -> Unit,
   onOpenManageWallet: (Profile) -> Unit = {},
   onCloseManageWallet: () -> Unit = {},
   onClearWalletError: () -> Unit = {},
@@ -282,7 +276,7 @@ fun AdminStatsScreen(
                   fontWeight = FontWeight.Bold,
                   letterSpacing = 0.6.sp,
                 ),
-                color = EmeraldVerified,
+                color = VerifiedBlue,
               )
             }
           },
@@ -394,7 +388,7 @@ fun AdminStatsScreen(
           AdminTopStatCard(
             value = state.pendingWithdrawCount.toString(),
             label = "Withdraws",
-            valueColor = EmeraldVerified,
+            valueColor = VerifiedBlue,
             borderColor = ElectricCyanNeon.copy(alpha = 0.55f),
             modifier = Modifier
               .weight(1f)
@@ -465,8 +459,8 @@ fun AdminStatsScreen(
         AnimatedVisibility(visible = state.actionMessage != null) {
           Surface(
             shape = RoundedCornerShape(10.dp),
-            color = EmeraldContainer,
-            border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+            color = VerifiedBlueContainer,
+            border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.65f)),
             modifier = Modifier
               .fillMaxWidth()
               .padding(horizontal = 14.dp, vertical = 4.dp),
@@ -474,7 +468,7 @@ fun AdminStatsScreen(
             Text(
               text = state.actionMessage.orEmpty(),
               style = MaterialTheme.typography.bodySmall,
-              color = EmeraldVerified,
+              color = VerifiedBlue,
               modifier = Modifier.padding(10.dp),
             )
           }
@@ -564,15 +558,9 @@ fun AdminStatsScreen(
             }
             AdminConsoleTab.SECURITY -> {
               AdminSecurityTabContentV2(
-                appConfig = appConfig,
-                telemetry = telemetry,
-                isOffPeakIstNow = isOffPeakIstNow,
                 bannedPhones = state.bannedPhones,
                 bannedTableAvailable = state.bannedTableAvailable,
                 isMutating = state.isMutating,
-                onRefreshTelemetry = onRefreshTelemetry,
-                onToggleOffPeakOverride = onToggleOffPeakOverride,
-                onCleanConfigLogsNote = onCleanConfigLogsNote,
                 onBanPhone = onBanPhone,
                 onUnbanPhone = onUnbanPhone,
                 onLockAdmin = onLockAdmin,
@@ -884,7 +872,7 @@ private fun AdminVerificationGateScreen(
         Text(
           text = "Authorized Admin Phone: +91${AdminStatsRepository.AUTHORIZED_ADMIN_DIGITS10}",
           style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-          color = EmeraldVerified,
+          color = VerifiedBlue,
           textAlign = TextAlign.Center,
         )
 
@@ -1634,7 +1622,7 @@ private fun AdminWalletModerationTab(
       items(requests, key = { it.id }) { req ->
         val isPending = req.status.equals("pending", ignoreCase = true)
         val statusColor = when (req.status.lowercase()) {
-          "approved" -> EmeraldVerified
+          "approved" -> VerifiedBlue
           "rejected" -> DangerText
           else -> AmberAccent
         }
@@ -1693,10 +1681,10 @@ private fun AdminWalletModerationTab(
                   onClick = { onApprove(req) },
                   enabled = !isMutating,
                   colors = ButtonDefaults.buttonColors(
-                    containerColor = EmeraldContainer,
-                    contentColor = EmeraldVerified,
+                    containerColor = VerifiedBlueContainer,
+                    contentColor = VerifiedBlue,
                   ),
-                  border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+                  border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.65f)),
                   modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                   Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1821,104 +1809,8 @@ private fun AdminPlayersTabContent(
           Text(
             text = formatCurrency(player.wallet_balance),
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-            color = EmeraldVerified,
+            color = VerifiedBlue,
           )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun AdminSecurityTabContent(
-  bannedPhones: List<BannedPhone>,
-  bannedTableAvailable: Boolean,
-  isMutating: Boolean,
-  onBanPhone: (String, String?) -> Unit,
-  onUnbanPhone: (String) -> Unit,
-  onLockAdmin: () -> Unit,
-) {
-  var phoneToBan by rememberSaveable { mutableStateOf("") }
-  var reasonInput by rememberSaveable { mutableStateOf("") }
-
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    item {
-      NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = "SECURITY & BANNED PHONES",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = ElectricCyanNeon,
-          )
-          if (!bannedTableAvailable) {
-            Text(
-              text = "Table `banned_phones` is not exposed in Supabase yet; counts default to 0 until created.",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-          NeonOutlinedTextField(
-            value = phoneToBan,
-            onValueChange = { phoneToBan = it.filter(Char::isDigit).take(12) },
-            label = { Text("10-Digit Phone to Ban") },
-            leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = DangerText) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
-          )
-          NeonOutlinedTextField(
-            value = reasonInput,
-            onValueChange = { reasonInput = it },
-            label = { Text("Reason (optional)") },
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-              onClick = {
-                onBanPhone(phoneToBan, reasonInput)
-                phoneToBan = ""
-                reasonInput = ""
-              },
-              enabled = !isMutating && phoneToBan.length >= 10,
-              colors = ButtonDefaults.buttonColors(containerColor = DangerBg, contentColor = DangerText),
-              border = BorderStroke(1.dp, DangerBorder),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Text("Ban Phone")
-            }
-            OutlinedButton(
-              onClick = onLockAdmin,
-              border = BorderStroke(1.dp, ElectricCyanNeon),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Icon(Icons.Filled.Lock, contentDescription = null, tint = ElectricCyanNeon, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Lock Gate", color = ElectricCyanNeon)
-            }
-          }
-        }
-      }
-    }
-
-    items(bannedPhones, key = { it.id ?: it.phone }) { item ->
-      NeonGlowCard(cornerRadius = 14.dp, borderColor = DangerBorder, modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(item.phone, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-            Text(item.reason ?: "Restricted", style = MaterialTheme.typography.bodySmall, color = DangerText)
-          }
-          item.id?.let { id ->
-            TextButton(onClick = { onUnbanPhone(id) }) {
-              Text("Unban", color = ElectricCyanNeon)
-            }
-          }
         }
       }
     }
@@ -1988,7 +1880,7 @@ private fun AdminSubAdminTabContent(
           Text(
             text = "Primary Super Admin: +91${AdminStatsRepository.AUTHORIZED_ADMIN_DIGITS10}",
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = EmeraldVerified,
+            color = VerifiedBlue,
           )
           Text(
             text = "Strict Guard Active: Only +91${AdminStatsRepository.AUTHORIZED_ADMIN_DIGITS10} can unlock or mutate admin data on client & Supabase RLS.",
@@ -2136,7 +2028,7 @@ private fun AdminBannersTabContent(
             Text(
               text = if (allMatchesUrl != null) "Custom banner • Live" else "Primary hero banner",
               style = MaterialTheme.typography.bodySmall,
-              color = if (allMatchesUrl != null) EmeraldVerified else TextSecondary,
+              color = if (allMatchesUrl != null) VerifiedBlue else TextSecondary,
             )
           }
           IconButton(
@@ -2199,7 +2091,7 @@ private fun AdminBannersTabContent(
             Text(
               text = if (customUrl != null) "${mode.badgeLabel} • Custom" else mode.badgeLabel,
               style = MaterialTheme.typography.bodySmall,
-              color = if (customUrl != null) EmeraldVerified else ElectricCyanBright,
+              color = if (customUrl != null) VerifiedBlue else ElectricCyanBright,
             )
           }
           IconButton(
@@ -2312,7 +2204,7 @@ private fun SendRoomIdAndNotifyDialog(
   Dialog(onDismissRequest = onDismiss) {
     Surface(
       shape = RoundedCornerShape(20.dp),
-      color = Color(0xFF04070C),
+      color = NeonCard,
       border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
       modifier = Modifier
         .fillMaxWidth()
@@ -2354,7 +2246,7 @@ private fun SendRoomIdAndNotifyDialog(
         // Info box
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = Color(0xFF071426),
+          color = NeonInputFill,
           border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
           modifier = Modifier.fillMaxWidth(),
         ) {
@@ -2425,7 +2317,7 @@ private fun SendRoomIdAndNotifyDialog(
             onCheckedChange = { setLiveNow = it },
             colors = SwitchDefaults.colors(
               checkedThumbColor = Color.White,
-              checkedTrackColor = EmeraldVerified,
+              checkedTrackColor = VerifiedBlue,
               uncheckedThumbColor = TextSecondary,
               uncheckedTrackColor = PureBlack,
             ),
@@ -2522,7 +2414,7 @@ private fun RegisteredPlayersBottomSheet(
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
-    containerColor = Color(0xFF04070C),
+    containerColor = PureBlack,
     dragHandle = {
       Box(
         modifier = Modifier
@@ -2549,7 +2441,7 @@ private fun RegisteredPlayersBottomSheet(
       ) {
         Surface(
           shape = CircleShape,
-          color = Color(0xFF082036),
+          color = DeepNeonBlueFill,
           border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
           modifier = Modifier.size(40.dp),
         ) {
@@ -2599,7 +2491,7 @@ private fun RegisteredPlayersBottomSheet(
           item {
             Surface(
               shape = RoundedCornerShape(12.dp),
-              color = Color(0xFF08101E),
+              color = NeonCard,
               modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
             ) {
               Text(
@@ -2616,7 +2508,7 @@ private fun RegisteredPlayersBottomSheet(
             val staged = stagedResults[userId]
             Surface(
               shape = RoundedCornerShape(12.dp),
-              color = Color(0xFF060B16),
+              color = NeonInputFill,
               border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.28f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
@@ -2630,7 +2522,7 @@ private fun RegisteredPlayersBottomSheet(
                 // Circle slot badge
                 Surface(
                   shape = CircleShape,
-                  color = Color(0xFF0A223A),
+                  color = DeepNeonBlueFill,
                   border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.55f)),
                   modifier = Modifier.size(36.dp),
                 ) {
@@ -2863,7 +2755,7 @@ private fun RegisteredPlayersBottomSheet(
       // Fixed bottom summary & actions
       Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF070D18),
+        color = NeonCard,
         border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -2895,7 +2787,7 @@ private fun RegisteredPlayersBottomSheet(
           // Mark Match Completed switch card
           Surface(
             shape = RoundedCornerShape(10.dp),
-            color = Color(0xFF040812),
+            color = NeonInputFill,
             modifier = Modifier.fillMaxWidth(),
           ) {
             Row(
@@ -3008,7 +2900,7 @@ private fun RecordMatchResultDialog(
   Dialog(onDismissRequest = onDismiss) {
     Surface(
       shape = RoundedCornerShape(20.dp),
-      color = Color(0xFF04070C),
+      color = NeonCard,
       border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.5f)),
       modifier = Modifier
         .fillMaxWidth()
@@ -3050,7 +2942,7 @@ private fun RecordMatchResultDialog(
         // Player card
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = Color(0xFF071426),
+          color = NeonInputFill,
           border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
           modifier = Modifier.fillMaxWidth(),
         ) {
@@ -3171,7 +3063,7 @@ private fun RecordMatchResultDialog(
                   isSelected && status == EarningsStatus.CREDITED -> ElectricCyanNeon
                   isSelected && status == EarningsStatus.PENDING -> AmberAccent
                   isSelected -> Color(0xFF475569)
-                  else -> Color(0xFF0F172A)
+                  else -> NeonInputFill
                 },
                 border = BorderStroke(
                   1.dp,

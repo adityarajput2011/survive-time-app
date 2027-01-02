@@ -60,19 +60,22 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.components.NeonOutlinedTextField
 import com.example.ui.components.neonInputFieldColors
 import com.example.ui.components.neonOuterGlow
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonInputFill
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import com.example.ui.viewmodel.AuthUiState
 import kotlinx.coroutines.delay
 
@@ -239,7 +242,7 @@ fun ForgotChangePasswordCardContent(
       modifier = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(12.dp))
-        .background(Color(0xFF06101B))
+        .background(NeonInputFill)
         .padding(3.dp),
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -325,14 +328,14 @@ fun ForgotChangePasswordCardContent(
     AnimatedVisibility(visible = authState.infoMessage != null) {
       Surface(
         shape = RoundedCornerShape(12.dp),
-        color = EmeraldContainer,
-        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+        color = VerifiedBlueContainer,
+        border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.8f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Text(
           text = authState.infoMessage.orEmpty(),
           style = MaterialTheme.typography.bodySmall,
-          color = EmeraldVerified,
+          color = VerifiedBlue,
           modifier = Modifier.padding(12.dp),
         )
       }
@@ -342,7 +345,7 @@ fun ForgotChangePasswordCardContent(
       // Info box with live masked Gmail preview
       Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF06101B),
+        color = NeonInputFill,
         border = BorderStroke(1.dp, NeonCardBorder),
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -385,13 +388,13 @@ fun ForgotChangePasswordCardContent(
                 Icon(
                   imageVector = Icons.Filled.CheckCircle,
                   contentDescription = "Matched",
-                  tint = EmeraldVerified,
+                  tint = VerifiedBlue,
                   modifier = Modifier.size(15.dp),
                 )
                 Text(
                   text = "Matched Gmail: ${authState.maskedMatchedEmail}",
                   style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                  color = EmeraldVerified,
+                  color = VerifiedBlue,
                 )
               }
             }
@@ -474,7 +477,7 @@ fun ForgotChangePasswordCardContent(
       // CHANGE PASSWORD TAB inside crisp 1px cyan sub-card
       Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF050D18),
+        color = NeonCard,
         border = BorderStroke(1.dp, NeonCardBorder),
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -640,9 +643,9 @@ fun ForgotChangePasswordCardContent(
               .testTag("change_confirm_password_input"),
           )
 
-          // Emerald CTA Button: "Save New Password & Return to Login"
-          val emeraldBrush = Brush.horizontalGradient(
-            colors = listOf(Color(0xFF4ADE80), Color(0xFF22C58A))
+          // Electric Blue CTA Button: "Save New Password & Return to Login"
+          val verifiedBlueBrush = Brush.horizontalGradient(
+            colors = listOf(ActionBlueStart, VerifiedBlue)
           )
           Surface(
             onClick = {
@@ -668,15 +671,15 @@ fun ForgotChangePasswordCardContent(
             enabled = !authState.isSubmitting,
             shape = RoundedCornerShape(14.dp),
             color = Color.Transparent,
-            border = BorderStroke(1.dp, Color(0xFF86EFAC).copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
             modifier = Modifier
               .fillMaxWidth()
               .heightIn(min = 52.dp)
               .neonOuterGlow(
-                glowColor = EmeraldVerified.copy(alpha = 0.24f),
+                glowColor = VerifiedBlueGlow,
                 cornerRadius = 14.dp,
-                spread = 4.dp,
-                layers = 2,
+                spread = 5.dp,
+                layers = 3,
               )
               .testTag("change_password_submit_button"),
           ) {
@@ -685,7 +688,7 @@ fun ForgotChangePasswordCardContent(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(emeraldBrush)
+                .background(verifiedBlueBrush)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
               contentAlignment = Alignment.Center,
             ) {
@@ -792,14 +795,14 @@ fun ResetPasswordRecoveryCardContent(
     AnimatedVisibility(visible = authState.infoMessage != null) {
       Surface(
         shape = RoundedCornerShape(12.dp),
-        color = EmeraldContainer,
-        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+        color = VerifiedBlueContainer,
+        border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.8f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Text(
           text = authState.infoMessage.orEmpty(),
           style = MaterialTheme.typography.bodySmall,
-          color = EmeraldVerified,
+          color = VerifiedBlue,
           modifier = Modifier.padding(12.dp),
         )
       }
@@ -868,8 +871,8 @@ fun ResetPasswordRecoveryCardContent(
         .testTag("recovery_confirm_password_input"),
     )
 
-    val emeraldBrush = Brush.horizontalGradient(
-      colors = listOf(Color(0xFF4ADE80), Color(0xFF22C58A))
+    val verifiedBlueBrush = Brush.horizontalGradient(
+      colors = listOf(ActionBlueStart, VerifiedBlue)
     )
     Surface(
       onClick = {
@@ -888,10 +891,16 @@ fun ResetPasswordRecoveryCardContent(
       enabled = !authState.isSubmitting,
       shape = RoundedCornerShape(14.dp),
       color = Color.Transparent,
-      border = BorderStroke(1.dp, Color(0xFF86EFAC).copy(alpha = 0.6f)),
+      border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
       modifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 52.dp)
+        .neonOuterGlow(
+          glowColor = VerifiedBlueGlow,
+          cornerRadius = 14.dp,
+          spread = 5.dp,
+          layers = 3,
+        )
         .testTag("recovery_submit_button"),
     ) {
       Box(
@@ -899,7 +908,7 @@ fun ResetPasswordRecoveryCardContent(
           .fillMaxWidth()
           .heightIn(min = 52.dp)
           .clip(RoundedCornerShape(14.dp))
-          .background(emeraldBrush)
+          .background(verifiedBlueBrush)
           .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
       ) {

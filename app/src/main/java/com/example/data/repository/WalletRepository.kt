@@ -67,10 +67,19 @@ object WalletRules {
     return upiIdField?.startsWith(REDEEM_PREFIX, ignoreCase = true) == true
   }
 
+  fun extractRedeemEmail(upiIdField: String?): String {
+    val raw = upiIdField?.trim().orEmpty()
+    return if (isRedeemRequest(raw)) {
+      raw.substringAfter(":").trim()
+    } else {
+      raw
+    }
+  }
+
   fun formatWithdrawDestinationLabel(upiIdField: String?): String {
     val raw = upiIdField?.trim().orEmpty()
     return if (isRedeemRequest(raw)) {
-      val email = raw.substringAfter(":").trim()
+      val email = extractRedeemEmail(raw)
       "Redeem Email: ${email.ifEmpty { "-" }}"
     } else {
       "UPI: ${raw.ifEmpty { "-" }}"

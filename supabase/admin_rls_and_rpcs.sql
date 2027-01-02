@@ -11,6 +11,7 @@ alter table public.profiles
 
 alter table public.wallet_requests
   add column if not exists admin_note text,
+  add column if not exists redeem_code text,
   add column if not exists escrow_deducted boolean not null default false,
   add column if not exists idempotency_key text;
 
@@ -322,12 +323,13 @@ begin
 
   if to_regclass('public.wallet_transactions') is not null then
     insert into public.wallet_transactions (
-      user_id, type, status, amount
+      user_id, type, status, amount, utr_ref
     ) values (
       p_user_id,
       v_tx_type,
       v_tx_status,
-      greatest(1, round(p_amount)::integer)
+      greatest(1, round(p_amount)::integer),
+      coalesce(v_clean_reason, v_tx_title)
     );
   end if;
 
@@ -518,11 +520,15 @@ $$;
 revoke all on function public.request_withdrawal_escrow(numeric, text, numeric, numeric, text) from public, anon;
 grant execute on function public.request_withdrawal_escrow(numeric, text, numeric, numeric, text) to authenticated;
 
--- 7. Atomic RPC: Approve / Reject Deposit or Withdrawal Request + Escrow Refund Handling
+-- 7. Atomic RPC: Approve / Reject Deposit or Withdrawal Request + Escrow Refund Handling + Redeem Code
+drop function if exists public.admin_moderate_wallet_request(uuid, text, text);
+drop function if exists public.admin_moderate_wallet_request(uuid, text, text, text);
+
 create or replace function public.admin_moderate_wallet_request(
   p_request_id uuid,
   p_status text,
-  p_admin_note text default null
+  p_admin_note text default null,
+  p_redeem_code text default null
 )
 returns public.wallet_requests
 language plpgsql
@@ -539,6 +545,7 @@ declare
   v_new_deposit numeric(12,2);
   v_new_winning numeric(12,2);
   v_clean_note text := nullif(trim(coalesce(p_admin_note, '')), '');
+  v_clean_redeem_code text := nullif(trim(coalesce(p_redeem_code, '')), '');
   v_is_escrowed boolean;
   v_already_refunded boolean := false;
 begin
@@ -567,7 +574,11 @@ begin
 
   update public.wallet_requests
   set status = p_status,
-      admin_note = v_clean_note
+      admin_note = v_clean_note,
+      redeem_code = case
+        when p_status = 'approved' and v_clean_redeem_code is not null then v_clean_redeem_code
+        else redeem_code
+      end
   where id = p_request_id
   returning * into v_req;
 
@@ -737,8 +748,8 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_moderate_wallet_request(uuid, text, text) from public, anon;
-grant execute on function public.admin_moderate_wallet_request(uuid, text, text) to authenticated;
+revoke all on function public.admin_moderate_wallet_request(uuid, text, text, text) from public, anon;
+grant execute on function public.admin_moderate_wallet_request(uuid, text, text, text) to authenticated;
 
 -- 8. Atomic RPC: Remove Non-Admin Player from Leaderboard
 create or replace function public.admin_remove_from_leaderboard(p_user_id uuid)
@@ -796,6 +807,217 @@ $$;
 
 revoke all on function public.admin_clear_old_transactions(integer) from public, anon;
 grant execute on function public.admin_clear_old_transactions(integer) to authenticated;
+
+-- 9b. Atomic RPC: Delete Match & Idempotently Refund Joined Players (No bucket/direction columns on wallet_transactions)
+create or replace function public.admin_delete_tournament_with_refund(
+  p_tournament_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_tournament public.tournaments;
+  v_status text;
+  v_fee numeric(12,2);
+  v_fee_int integer;
+  v_mode_clean text;
+  v_mode_label text;
+  v_refund_title text;
+  v_match_start timestamptz;
+  v_uid uuid;
+  v_profile public.profiles;
+  v_cur_total numeric(12,2);
+  v_cur_deposit numeric(12,2);
+  v_cur_winning numeric(12,2);
+  v_new_deposit numeric(12,2);
+  v_new_total numeric(12,2);
+  v_already_refunded boolean;
+  v_refunded_count integer := 0;
+  v_participant_ids uuid[] := array[]::uuid[];
+begin
+  if not public.is_authorized_admin() then
+    raise exception 'Access denied: authorized admin 6203098554 required';
+  end if;
+
+  if p_tournament_id is null then
+    raise exception 'Tournament ID is required';
+  end if;
+
+  select * into v_tournament
+  from public.tournaments
+  where id = p_tournament_id
+  for update;
+
+  if not found then
+    return jsonb_build_object(
+      'deleted', true,
+      'archived', false,
+      'refunded_count', 0,
+      'already_deleted', true
+    );
+  end if;
+
+  v_status := lower(trim(coalesce(v_tournament.status, 'upcoming')));
+  if v_status in ('completed', 'finished', 'ended') then
+    update public.tournaments
+    set status = 'archived'
+    where id = p_tournament_id;
+
+    return jsonb_build_object(
+      'deleted', false,
+      'archived', true,
+      'refunded_count', 0
+    );
+  end if;
+
+  v_fee := greatest(0, coalesce(v_tournament.entry_fee, 0));
+  v_fee_int := round(v_fee)::integer;
+  v_mode_clean := upper(
+    regexp_replace(
+      coalesce(
+        nullif(trim(replace(replace(replace(coalesce(v_tournament.mode, ''), '_', ' '), '-', ' '), '/', ' ')), ''),
+        nullif(trim(coalesce(v_tournament.title, '')), ''),
+        'MATCH'
+      ),
+      '\s+', ' ', 'g'
+    )
+  );
+  v_mode_label := case v_mode_clean
+    when 'LONE WOLF 1V1' then 'LONE WOLF'
+    when 'LONEWOLF 1V1' then 'LONE WOLF'
+    when 'LONEWOLF' then 'LONE WOLF'
+    when 'LONE WOLF SOLO' then 'LONE WOLF'
+    when 'LONE WOLF 2V2' then 'LONE WOLF 2V2'
+    when 'LONEWOLF 2V2' then 'LONE WOLF 2V2'
+    when 'LONE WOLF DUO' then 'LONE WOLF 2V2'
+    when 'LONE WOLF HEAD' then 'LONE WOLF HEAD 1V1'
+    when 'LONE WOLF HEAD 1V1' then 'LONE WOLF HEAD 1V1'
+    when 'LONE WOLF HEAD 2V2' then 'LONE WOLF HEAD 2V2'
+    when 'CLASH SQUAD' then 'CLASH SQUAD 1V1/2V2'
+    when 'CLASH SQUAD 1V1 2V2' then 'CLASH SQUAD 1V1/2V2'
+    when 'CLASH SQUAD HEAD' then 'CLASH SQUAD HEAD 1V1/2V2'
+    when 'CLASH SQUAD HEAD 1V1 2V2' then 'CLASH SQUAD HEAD 1V1/2V2'
+    when 'PERKILL' then 'PER KILL'
+    when 'FREEMATCH' then 'FREE MATCH'
+    when 'FREE' then 'FREE MATCH'
+    else v_mode_clean
+  end;
+  v_refund_title := 'Match refund: ' || v_mode_label;
+  v_match_start := coalesce(v_tournament.starts_at, v_tournament.created_at, now());
+
+  if v_status in ('upcoming', 'live') and v_fee > 0 then
+    if to_regclass('public.tournament_participants') is not null then
+      select coalesce(array_agg(distinct tp.user_id), array[]::uuid[])
+      into v_participant_ids
+      from public.tournament_participants tp
+      where tp.tournament_id = p_tournament_id
+        and tp.user_id is not null;
+    end if;
+
+    if coalesce(array_length(v_participant_ids, 1), 0) = 0 and to_regclass('public.tournament_entries') is not null then
+      select coalesce(array_agg(distinct te.user_id), array[]::uuid[])
+      into v_participant_ids
+      from public.tournament_entries te
+      where te.tournament_id = p_tournament_id
+        and te.user_id is not null;
+    end if;
+
+    foreach v_uid in array coalesce(v_participant_ids, array[]::uuid[]) loop
+      v_already_refunded := false;
+
+      if to_regclass('public.wallet_transactions') is not null then
+        select exists (
+          select 1
+          from public.wallet_transactions wt
+          where wt.user_id = v_uid
+            and wt.tournament_id = p_tournament_id
+            and lower(coalesce(wt.type, '')) = 'refund'
+        ) into v_already_refunded;
+      end if;
+
+      if not v_already_refunded and to_regclass('public.wallet_ledger') is not null then
+        select exists (
+          select 1
+          from public.wallet_ledger wl
+          where wl.user_id = v_uid
+            and wl.direction = 'credit'
+            and wl.reason like '%[tid:' || p_tournament_id::text || ']%'
+        ) into v_already_refunded;
+      end if;
+
+      if not v_already_refunded then
+        select * into v_profile
+        from public.profiles
+        where id = v_uid
+        for update;
+
+        if found then
+          v_cur_total := greatest(0, coalesce(v_profile.wallet_balance, 0));
+          v_cur_winning := greatest(0, coalesce(v_profile.winning_balance, 0));
+          if v_profile.deposit_balance is null then
+            v_cur_deposit := greatest(0, v_cur_total - v_cur_winning);
+          else
+            v_cur_deposit := greatest(0, v_profile.deposit_balance);
+          end if;
+
+          v_new_deposit := v_cur_deposit + v_fee;
+          v_new_total := v_new_deposit + v_cur_winning;
+
+          update public.profiles
+          set wallet_balance = v_new_total,
+              deposit_balance = v_new_deposit,
+              winning_balance = v_cur_winning
+          where id = v_uid;
+
+          if to_regclass('public.wallet_ledger') is not null then
+            insert into public.wallet_ledger (
+              user_id, direction, bucket, amount, balance_after, reason, created_by
+            ) values (
+              v_uid,
+              'credit',
+              'deposit',
+              v_fee,
+              v_new_total,
+              v_refund_title || ' [tid:' || p_tournament_id::text || ']',
+              auth.uid()
+            );
+          end if;
+
+          if to_regclass('public.wallet_transactions') is not null and v_fee_int > 0 then
+            insert into public.wallet_transactions (
+              user_id, tournament_id, type, status, amount, utr_ref, created_at
+            ) values (
+              v_uid,
+              p_tournament_id,
+              'refund',
+              'completed',
+              v_fee_int,
+              v_refund_title,
+              v_match_start
+            );
+          end if;
+
+          v_refunded_count := v_refunded_count + 1;
+        end if;
+      end if;
+    end loop;
+  end if;
+
+  delete from public.tournaments
+  where id = p_tournament_id;
+
+  return jsonb_build_object(
+    'deleted', true,
+    'archived', false,
+    'refunded_count', v_refunded_count
+  );
+end;
+$$;
+
+revoke all on function public.admin_delete_tournament_with_refund(uuid) from public, anon;
+grant execute on function public.admin_delete_tournament_with_refund(uuid) to authenticated;
 
 -- 10. Immediately refresh PostgREST schema cache so new admin_note column, grants, and RPCs are live
 notify pgrst, 'reload schema';

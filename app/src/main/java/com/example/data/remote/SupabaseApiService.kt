@@ -1,6 +1,8 @@
 package com.example.data.remote
 
 import com.example.data.model.AdminAdjustWalletRpcRequest
+import com.example.data.model.AdminDeleteTournamentRpcRequest
+import com.example.data.model.AdminModerateWalletRequest3ArgRpcRequest
 import com.example.data.model.AdminModerateWalletRequestMinimalRpcRequest
 import com.example.data.model.AdminModerateWalletRequestRpcRequest
 import com.example.data.model.AdminRemoveLeaderboardRpcRequest
@@ -40,8 +42,10 @@ import com.example.data.model.TournamentUpdateRequest
 import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.model.WalletRequestInsert
+import com.example.data.model.WalletRequestRedeemCodeUpdate
 import com.example.data.model.WalletRequestStatusOnlyUpdate
 import com.example.data.model.WalletRequestStatusUpdate
+import com.example.data.model.WalletRequestUtrFallbackUpdate
 import com.example.data.model.WalletTransactionInsertRequest
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
@@ -257,6 +261,14 @@ interface SupabaseRestApi {
     @Query("limit") limit: Int = 100,
   ): Response<List<WalletLedgerEntry>>
 
+  @GET("rest/v1/wallet_transactions")
+  suspend fun getWalletTransactionsForTournament(
+    @Query("user_id") userIdFilter: String,
+    @Query("tournament_id") tournamentIdFilter: String,
+    @Query("select") select: String = "*",
+    @Query("limit") limit: Int = 50,
+  ): Response<List<WalletLedgerEntry>>
+
   @GET("rest/v1/wallet_ledger")
   suspend fun getWalletLedger(
     @Query("user_id") userIdFilter: String,
@@ -318,6 +330,22 @@ interface SupabaseRestApi {
     @Query("id") idFilter: String,
     @Query("select") select: String = "*",
     @Body body: WalletRequestStatusOnlyUpdate,
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/wallet_requests")
+  suspend fun updateWalletRequestRedeemCode(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Body body: WalletRequestRedeemCodeUpdate,
+  ): Response<List<WalletRequest>>
+
+  @Headers("Prefer: return=representation")
+  @PATCH("rest/v1/wallet_requests")
+  suspend fun updateWalletRequestUtrFallback(
+    @Query("id") idFilter: String,
+    @Query("select") select: String = "*",
+    @Body body: WalletRequestUtrFallbackUpdate,
   ): Response<List<WalletRequest>>
 
   @Headers("Prefer: return=representation")
@@ -414,6 +442,11 @@ interface SupabaseRestApi {
   ): Response<WalletRequest>
 
   @POST("rest/v1/rpc/admin_moderate_wallet_request")
+  suspend fun adminModerateWalletRequest3Arg(
+    @Body body: AdminModerateWalletRequest3ArgRpcRequest,
+  ): Response<WalletRequest>
+
+  @POST("rest/v1/rpc/admin_moderate_wallet_request")
   suspend fun adminModerateWalletRequestMinimal(
     @Body body: AdminModerateWalletRequestMinimalRpcRequest,
   ): Response<WalletRequest>
@@ -427,6 +460,11 @@ interface SupabaseRestApi {
   suspend fun adminClearOldTransactions(
     @Body body: ClearOldTransactionsRpcRequest = ClearOldTransactionsRpcRequest(),
   ): Response<Int>
+
+  @POST("rest/v1/rpc/admin_delete_tournament_with_refund")
+  suspend fun adminDeleteTournamentWithRefund(
+    @Body body: AdminDeleteTournamentRpcRequest,
+  ): Response<ResponseBody>
 
   @GET("rest/v1/mode_banners")
   suspend fun getModeBanners(

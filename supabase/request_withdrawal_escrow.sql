@@ -8,6 +8,7 @@
 -- 1. Ensure escrow & idempotency columns exist on public.wallet_requests
 alter table public.wallet_requests
   add column if not exists admin_note text,
+  add column if not exists redeem_code text,
   add column if not exists escrow_deducted boolean not null default false,
   add column if not exists idempotency_key text;
 
@@ -241,10 +242,14 @@ grant execute on function public.request_withdrawal_escrow(numeric, text, numeri
 --    - On withdrawal 'rejected' with escrow_deducted = true: refunds winning_balance ONCE
 --      (guarded by both status='pending' lock and refund existence check)
 --    - Legacy escrow_deducted = false withdrawals: deduct once on 'approved', no phantom refund on 'rejected'
+drop function if exists public.admin_moderate_wallet_request(uuid, text, text);
+drop function if exists public.admin_moderate_wallet_request(uuid, text, text, text);
+
 create or replace function public.admin_moderate_wallet_request(
   p_request_id uuid,
   p_status text,
-  p_admin_note text default null
+  p_admin_note text default null,
+  p_redeem_code text default null
 )
 returns public.wallet_requests
 language plpgsql
@@ -261,6 +266,7 @@ declare
   v_new_deposit numeric(12,2);
   v_new_winning numeric(12,2);
   v_clean_note text := nullif(trim(coalesce(p_admin_note, '')), '');
+  v_clean_redeem_code text := nullif(trim(coalesce(p_redeem_code, '')), '');
   v_is_escrowed boolean;
   v_already_refunded boolean := false;
 begin
@@ -289,7 +295,11 @@ begin
 
   update public.wallet_requests
   set status = p_status,
-      admin_note = v_clean_note
+      admin_note = v_clean_note,
+      redeem_code = case
+        when p_status = 'approved' and v_clean_redeem_code is not null then v_clean_redeem_code
+        else redeem_code
+      end
   where id = p_request_id
   returning * into v_req;
 
@@ -459,8 +469,8 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_moderate_wallet_request(uuid, text, text) from public, anon;
-grant execute on function public.admin_moderate_wallet_request(uuid, text, text) to authenticated;
+revoke all on function public.admin_moderate_wallet_request(uuid, text, text, text) from public, anon;
+grant execute on function public.admin_moderate_wallet_request(uuid, text, text, text) to authenticated;
 
 -- 7. Immediately refresh PostgREST schema cache
 notify pgrst, 'reload schema';

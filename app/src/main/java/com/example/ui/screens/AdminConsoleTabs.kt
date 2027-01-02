@@ -31,16 +31,15 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,21 +70,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.data.model.AppConfig
 import com.example.data.model.BannedPhone
-import com.example.data.model.DEFAULT_FALLBACK_UPI
-import com.example.data.model.FirestoreTelemetrySnapshot
 import com.example.data.model.Profile
 import com.example.data.model.TournamentEntry
 import com.example.data.model.WalletLedgerEntry
 import com.example.data.model.WalletRequest
 import com.example.data.repository.ADMIN_PHONE
+import com.example.data.repository.WalletRules
 import com.example.data.repository.normalizePhone10
 import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.NeonOutlinedTextField
@@ -103,9 +102,9 @@ import com.example.ui.theme.DeepNeonBlue
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.GoldPodium
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
@@ -133,7 +132,7 @@ fun AdminWalletModerationTabV2(
   approvedCount: Int,
   isMutating: Boolean,
   onSelectFilter: (WalletModerationFilter) -> Unit,
-  onModerate: (requestId: String, newStatus: String, adminNote: String?) -> Unit,
+  onModerate: (requestId: String, newStatus: String, adminNote: String?, redeemCode: String?) -> Unit,
   onCopiedFeedback: (String) -> Unit,
 ) {
   val clipboard = LocalClipboardManager.current
@@ -176,8 +175,8 @@ fun AdminWalletModerationTabV2(
     item {
       Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF061B14),
-        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+        color = Color(0xFF0A2232),
+        border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.65f)),
         modifier = Modifier
           .fillMaxWidth()
           .testTag(if (isDeposit) "admin_approved_deposits_banner" else "admin_approved_withdrawals_banner"),
@@ -193,7 +192,7 @@ fun AdminWalletModerationTabV2(
             Text(
               text = summaryTitle,
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
-              color = EmeraldVerified.copy(alpha = 0.9f),
+              color = VerifiedBlue.copy(alpha = 0.9f),
             )
             Text(
               text = formatCurrency(approvedTotal),
@@ -203,13 +202,13 @@ fun AdminWalletModerationTabV2(
           }
           Surface(
             shape = RoundedCornerShape(8.dp),
-            color = EmeraldContainer,
-            border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+            color = VerifiedBlueContainer,
+            border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.65f)),
           ) {
             Text(
               text = "$approvedCount Approved",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-              color = EmeraldVerified,
+              color = VerifiedBlue,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             )
           }
@@ -274,20 +273,24 @@ fun AdminWalletModerationTabV2(
         val isPending = req.status.equals("pending", ignoreCase = true)
         val isApproved = req.status.equals("approved", ignoreCase = true)
         val statusColor = when {
-          isApproved -> EmeraldVerified
+          isApproved -> VerifiedBlue
           isPending -> AmberAccent
           else -> DangerText
         }
         val statusBg = when {
-          isApproved -> EmeraldContainer
+          isApproved -> VerifiedBlueContainer
           isPending -> AmberContainer
           else -> DangerBg
         }
-        val isRedeem = !isDeposit && (req.upi_id?.contains("@") == true && req.utr_reference?.contains("redeem", ignoreCase = true) == true)
-        val destinationValue = if (isDeposit) {
-          req.utr_reference?.takeLast(4)?.ifBlank { "-" } ?: "-"
-        } else {
-          req.upi_id?.ifBlank { req.utr_reference } ?: "-"
+        val isRedeem = !isDeposit && (
+          WalletRules.isRedeemRequest(req.upi_id) ||
+            !req.redeem_code.isNullOrBlank() ||
+            req.utr_reference?.contains("redeem", ignoreCase = true) == true
+          )
+        val destinationValue = when {
+          isDeposit -> req.utr_reference?.takeLast(4)?.ifBlank { "-" } ?: "-"
+          isRedeem -> WalletRules.extractRedeemEmail(req.upi_id).ifBlank { req.utr_reference ?: "-" }
+          else -> req.upi_id?.ifBlank { req.utr_reference } ?: "-"
         }
 
         NeonGlowCard(
@@ -400,7 +403,7 @@ fun AdminWalletModerationTabV2(
                   Text(
                     text = formatCurrency(req.amount),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = if (isDeposit) EmeraldVerified else GoldPodium,
+                    color = if (isDeposit) VerifiedBlue else GoldPodium,
                   )
                 }
                 Column(
@@ -422,11 +425,12 @@ fun AdminWalletModerationTabV2(
                     text = destinationValue,
                     style = MaterialTheme.typography.bodyMedium.copy(
                       fontWeight = FontWeight.Bold,
-                      fontFamily = if (isDeposit) FontFamily.Monospace else FontFamily.Default,
+                      fontFamily = if (isDeposit) FontFamily.Monospace else com.example.ui.theme.RajdhaniFontFamily,
                     ),
                     color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = true,
+                    maxLines = Int.MAX_VALUE,
+                    overflow = TextOverflow.Clip,
                   )
                 }
                 IconButton(
@@ -450,7 +454,7 @@ fun AdminWalletModerationTabV2(
             if (isDeposit) {
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFF061321),
+                color = NeonInputFill,
                 border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
               ) {
@@ -478,6 +482,53 @@ fun AdminWalletModerationTabV2(
               }
             }
 
+            val approvedRedeemCode = if (!isDeposit && isRedeem && isApproved) req.resolvedRedeemCode() else null
+            if (!approvedRedeemCode.isNullOrBlank()) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = NeonInputFill,
+                border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = "REDEEM CODE",
+                      style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
+                      color = VerifiedBlue,
+                    )
+                    Text(
+                      text = approvedRedeemCode,
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace),
+                      color = Color.White,
+                      softWrap = true,
+                      maxLines = Int.MAX_VALUE,
+                      overflow = TextOverflow.Clip,
+                    )
+                  }
+                  IconButton(
+                    onClick = {
+                      clipboard.setText(AnnotatedString(approvedRedeemCode))
+                      onCopiedFeedback("Copied redeem code $approvedRedeemCode")
+                    },
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.ContentCopy,
+                      contentDescription = "Copy redeem code",
+                      tint = VerifiedBlue,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              }
+            }
+
             if (!req.admin_note.isNullOrBlank()) {
               Text(
                 text = "Admin Note: ${req.admin_note}",
@@ -494,8 +545,8 @@ fun AdminWalletModerationTabV2(
                 Button(
                   onClick = { moderatingTarget = req to "approved" },
                   enabled = !isMutating,
-                  colors = ButtonDefaults.buttonColors(containerColor = EmeraldContainer, contentColor = EmeraldVerified),
-                  border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.7f)),
+                  colors = ButtonDefaults.buttonColors(containerColor = VerifiedBlueContainer, contentColor = VerifiedBlue),
+                  border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.7f)),
                   modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -528,72 +579,238 @@ fun AdminWalletModerationTabV2(
   }
 
   moderatingTarget?.let { (target, newStatus) ->
-    var noteDraft by rememberSaveable(target.id, newStatus) {
-      mutableStateOf(
-        if (newStatus == "rejected") "Transaction ID could not be verified" else ""
+    val isTargetDeposit = target.type.equals("deposit", ignoreCase = true)
+    val isTargetRedeem = !isTargetDeposit && (
+      WalletRules.isRedeemRequest(target.upi_id) ||
+        !target.redeem_code.isNullOrBlank() ||
+        target.utr_reference?.contains("redeem", ignoreCase = true) == true
+      )
+    val isEscrowWithdraw = !isTargetDeposit && target.escrow_deducted == true
+    val targetPlayer = profilesById[target.user_id]
+    val targetPlayerIgn = targetPlayer?.in_game_name?.takeIf { it.isNotBlank() }
+      ?: "PLAYER ${target.user_id.take(6).uppercase()}"
+    val targetEmail = if (isTargetRedeem) {
+      WalletRules.extractRedeemEmail(target.upi_id).ifBlank { targetPlayer?.email.orEmpty() }
+    } else {
+      target.upi_id.orEmpty()
+    }
+
+    if (newStatus == "approved" && isTargetRedeem) {
+      var redeemCodeDraft by rememberSaveable(target.id) {
+        mutableStateOf(target.resolvedRedeemCode().orEmpty())
+      }
+      var noteDraft by rememberSaveable(target.id, newStatus) {
+        mutableStateOf("Redeem code delivered")
+      }
+      Dialog(
+        onDismissRequest = { moderatingTarget = null },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+      ) {
+        NeonGlowCard(
+          cornerRadius = 20.dp,
+          borderColor = ElectricCyanNeon.copy(alpha = 0.7f),
+          outerGlowColor = NeonCardOuterGlow,
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .testTag("admin_redeem_approve_modal"),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .background(NeonElevated)
+              .padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            Box(
+              modifier = Modifier.fillMaxWidth(),
+              contentAlignment = Alignment.Center,
+            ) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = VerifiedBlueContainer,
+                border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.65f)),
+                modifier = Modifier.size(44.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.ConfirmationNumber,
+                    contentDescription = "Redeem Code",
+                    tint = VerifiedBlue,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+              }
+            }
+
+            Text(
+              text = "Approve / Mark Paid",
+              style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+              color = Color.White,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.fillMaxWidth(),
+            )
+
+            val subtitleText = buildString {
+              append("Approve ")
+              append(formatCurrency(target.amount))
+              append(" Redeem Code request for ")
+              append(targetPlayerIgn)
+              if (targetEmail.isNotBlank()) {
+                append(" (")
+                append(targetEmail)
+                append(")")
+              }
+              append(".")
+            }
+            Text(
+              text = subtitleText,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              softWrap = true,
+              maxLines = Int.MAX_VALUE,
+              overflow = TextOverflow.Clip,
+            )
+
+            NeonOutlinedTextField(
+              value = redeemCodeDraft,
+              onValueChange = { redeemCodeDraft = it },
+              label = { Text("Redeem Code (Optional)") },
+              placeholder = { Text("e.g. XTYA4FST7GS09") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                keyboardType = KeyboardType.Ascii,
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_redeem_code_input"),
+            )
+
+            NeonOutlinedTextField(
+              value = noteDraft,
+              onValueChange = { noteDraft = it },
+              label = { Text("Admin Note / Payout Ref") },
+              placeholder = { Text("Redeem code delivered") },
+              singleLine = false,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_redeem_note_input"),
+            )
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              TextButton(
+                onClick = { moderatingTarget = null },
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("admin_redeem_cancel_button"),
+              ) {
+                Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
+              }
+
+              Button(
+                onClick = {
+                  val finalCode = redeemCodeDraft.trim().ifBlank { null }
+                  val finalNote = noteDraft.trim().ifBlank { "Redeem code delivered" }
+                  moderatingTarget = null
+                  onModerate(target.id, "approved", finalNote, finalCode)
+                },
+                enabled = !isMutating,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = VerifiedBlueContainer,
+                  contentColor = VerifiedBlue,
+                ),
+                border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.85f)),
+                modifier = Modifier
+                  .weight(1.3f)
+                  .heightIn(min = 48.dp)
+                  .testTag("admin_mark_paid_button"),
+              ) {
+                Text("Mark Paid", fontWeight = FontWeight.ExtraBold)
+              }
+            }
+          }
+        }
+      }
+    } else {
+      var noteDraft by rememberSaveable(target.id, newStatus) {
+        mutableStateOf(
+          when {
+            newStatus == "rejected" && isTargetDeposit -> "Transaction ID could not be verified"
+            newStatus == "approved" && !isTargetDeposit -> "Paid via UPI"
+            else -> ""
+          }
+        )
+      }
+      AlertDialog(
+        onDismissRequest = { moderatingTarget = null },
+        containerColor = NeonElevated,
+        titleContentColor = Color.White,
+        textContentColor = TextSecondary,
+        title = {
+          Text(
+            text = "${newStatus.replaceFirstChar { it.uppercase() }} ${formatCurrency(target.amount)}?",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          )
+        },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = when {
+                newStatus == "approved" && isEscrowWithdraw ->
+                  "Marks this withdrawal as PAID. No second deduction is made — ${formatCurrency(target.amount)} was already held from Winnings when requested."
+                newStatus == "rejected" && isEscrowWithdraw ->
+                  "Marks this withdrawal as REJECTED and atomically refunds ${formatCurrency(target.amount)} back into the player's Winnings balance (no extra refund card)."
+                newStatus == "approved" ->
+                  "Approving updates the player's Supabase wallet balance atomically and writes a ledger entry."
+                else ->
+                  "Add an optional reason visible to the player and audit log."
+              },
+              style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+              value = noteDraft,
+              onValueChange = { noteDraft = it },
+              label = { Text("Admin Note (optional)") },
+              singleLine = false,
+              colors = neonInputFieldColors(),
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              moderatingTarget = null
+              onModerate(target.id, newStatus, noteDraft.trim().ifBlank { null }, null)
+            },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = if (newStatus == "approved") VerifiedBlueContainer else DangerBg,
+              contentColor = if (newStatus == "approved") VerifiedBlue else DangerText,
+            ),
+            border = BorderStroke(
+              1.dp,
+              if (newStatus == "approved") VerifiedBlue else DangerBorder,
+            ),
+          ) {
+            Text("Confirm ${newStatus.replaceFirstChar { it.uppercase() }}")
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { moderatingTarget = null }) {
+            Text("Cancel", color = TextSecondary)
+          }
+        },
       )
     }
-    AlertDialog(
-      onDismissRequest = { moderatingTarget = null },
-      containerColor = NeonElevated,
-      titleContentColor = Color.White,
-      textContentColor = TextSecondary,
-      title = {
-        Text(
-          text = "${newStatus.replaceFirstChar { it.uppercase() }} ${formatCurrency(target.amount)}?",
-          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-        )
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          val isEscrowWithdraw = target.type.equals("withdrawal", ignoreCase = true) && target.escrow_deducted == true
-          Text(
-            text = when {
-              newStatus == "approved" && isEscrowWithdraw ->
-                "Marks this withdrawal as PAID. No second deduction is made — ${formatCurrency(target.amount)} was already held from Winnings when requested."
-              newStatus == "rejected" && isEscrowWithdraw ->
-                "Marks this withdrawal as REJECTED and atomically refunds ${formatCurrency(target.amount)} back into the player's Winnings balance."
-              newStatus == "approved" ->
-                "Approving updates the player's Supabase wallet balance atomically and writes a ledger entry."
-              else ->
-                "Add an optional reason visible to the player and audit log."
-            },
-            style = MaterialTheme.typography.bodySmall,
-          )
-          OutlinedTextField(
-            value = noteDraft,
-            onValueChange = { noteDraft = it },
-            label = { Text("Admin Note (optional)") },
-            singleLine = false,
-            colors = neonInputFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            moderatingTarget = null
-            onModerate(target.id, newStatus, noteDraft.ifBlank { null })
-          },
-          colors = ButtonDefaults.buttonColors(
-            containerColor = if (newStatus == "approved") EmeraldContainer else DangerBg,
-            contentColor = if (newStatus == "approved") EmeraldVerified else DangerText,
-          ),
-          border = BorderStroke(
-            1.dp,
-            if (newStatus == "approved") EmeraldVerified else DangerBorder,
-          ),
-        ) {
-          Text("Confirm ${newStatus.replaceFirstChar { it.uppercase() }}")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { moderatingTarget = null }) {
-          Text("Cancel", color = TextSecondary)
-        }
-      },
-    )
   }
 }
 
@@ -641,7 +858,7 @@ fun AdminPlayersTabContentV2(
     item {
       Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF071A32),
+        color = DeepNeonBlueFill,
         border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -862,14 +1079,14 @@ fun AdminPlayersTabContentV2(
                   color = when {
                     isPrimaryAdmin -> AmberContainer
                     isBanned -> DangerBg
-                    else -> EmeraldContainer
+                    else -> VerifiedBlueContainer
                   },
                   border = BorderStroke(
                     1.dp,
                     when {
                       isPrimaryAdmin -> AmberAccent
                       isBanned -> DangerBorder
-                      else -> EmeraldVerified
+                      else -> VerifiedBlue
                     },
                   ),
                 ) {
@@ -883,7 +1100,7 @@ fun AdminPlayersTabContentV2(
                     color = when {
                       isPrimaryAdmin -> GoldPodium
                       isBanned -> DangerText
-                      else -> EmeraldVerified
+                      else -> VerifiedBlue
                     },
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                   )
@@ -1182,7 +1399,7 @@ fun ManagePlayerWalletSheet(
   ) {
     NeonGlowCard(
       cornerRadius = 20.dp,
-      containerColor = Color(0xFF07111F),
+      containerColor = NeonCard,
       borderColor = ElectricCyanNeon.copy(alpha = 0.7f),
       modifier = Modifier
         .fillMaxWidth()
@@ -1221,8 +1438,8 @@ fun ManagePlayerWalletSheet(
             },
             enabled = !isSubmitting,
             shape = RoundedCornerShape(10.dp),
-            color = if (isCredit) EmeraldContainer else NeonInputFill,
-            border = BorderStroke(1.dp, if (isCredit) EmeraldVerified else NeonCardBorder.copy(alpha = 0.35f)),
+            color = if (isCredit) VerifiedBlueContainer else NeonInputFill,
+            border = BorderStroke(1.dp, if (isCredit) VerifiedBlue else NeonCardBorder.copy(alpha = 0.35f)),
             modifier = Modifier
               .weight(1f)
               .heightIn(min = 48.dp)
@@ -1232,7 +1449,7 @@ fun ManagePlayerWalletSheet(
               Text(
                 text = "+ Credit (+)",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                color = if (isCredit) EmeraldVerified else TextSecondary,
+                color = if (isCredit) VerifiedBlue else TextSecondary,
               )
             }
           }
@@ -1391,7 +1608,7 @@ fun ManagePlayerWalletSheet(
               Text(
                 text = formatCurrency(newTotal),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = if (isCredit) EmeraldVerified else DangerText,
+                color = if (isCredit) VerifiedBlue else DangerText,
                 modifier = Modifier.testTag("wallet_sheet_preview_total"),
               )
             }
@@ -1482,12 +1699,12 @@ fun ManagePlayerWalletSheet(
           colors = ButtonDefaults.buttonColors(
             containerColor = when {
               awaitingLargeConfirm && isLargeAmount -> AmberContainer
-              isCredit -> EmeraldContainer
+              isCredit -> VerifiedBlueContainer
               else -> DangerBg
             },
             contentColor = when {
               awaitingLargeConfirm && isLargeAmount -> GoldPodium
-              isCredit -> EmeraldVerified
+              isCredit -> VerifiedBlue
               else -> DangerText
             },
           ),
@@ -1495,7 +1712,7 @@ fun ManagePlayerWalletSheet(
             1.dp,
             when {
               awaitingLargeConfirm && isLargeAmount -> AmberAccent
-              isCredit -> EmeraldVerified
+              isCredit -> VerifiedBlue
               else -> DangerBorder
             },
           ),
@@ -1625,22 +1842,15 @@ fun AdminAnnouncementsTabContentV2(
 
 @Composable
 fun AdminSecurityTabContentV2(
-  appConfig: AppConfig,
-  telemetry: FirestoreTelemetrySnapshot,
-  isOffPeakIstNow: Boolean,
   bannedPhones: List<BannedPhone>,
   bannedTableAvailable: Boolean,
   isMutating: Boolean,
-  onRefreshTelemetry: () -> Unit,
-  onToggleOffPeakOverride: (Boolean) -> Unit,
-  onCleanConfigLogsNote: () -> Unit,
   onBanPhone: (String, String?) -> Unit,
   onUnbanPhone: (String) -> Unit,
   onLockAdmin: () -> Unit,
 ) {
   var phoneToBan by rememberSaveable { mutableStateOf("") }
   var reasonInput by rememberSaveable { mutableStateOf("") }
-  val liveUpi = appConfig.liveWalletUpiDisplay.ifBlank { DEFAULT_FALLBACK_UPI }
 
   LazyColumn(
     modifier = Modifier
@@ -1649,222 +1859,61 @@ fun AdminSecurityTabContentV2(
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. SPARK QUOTA & RETENTION TOOLS
+    // 1. Minimal Admin Guard & Session Lock Card
     item {
-      NeonGlowCard(
-        cornerRadius = 16.dp,
-        borderColor = ElectricCyanNeon.copy(alpha = 0.55f),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = DeepNeonBlueFill,
+              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Shield,
+                contentDescription = null,
+                tint = ElectricCyanNeon,
+                modifier = Modifier.padding(8.dp).size(18.dp),
+              )
+            }
+            Column {
               Text(
-                text = "SPARK QUOTA & RETENTION TOOLS",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                text = "ADMIN SESSION GUARD",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = ElectricCyanNeon,
               )
               Text(
-                text = if (isOffPeakIstNow) "Off-peak window active (IST >= 13:30)" else "Peak window (IST < 13:30)",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isOffPeakIstNow) EmeraldVerified else AmberAccent,
+                text = "Unlocked • Strict admin verification active",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
               )
             }
-            IconButton(
-              onClick = onRefreshTelemetry,
-              modifier = Modifier.testTag("admin_telemetry_refresh_button"),
-            ) {
-              Icon(Icons.Filled.Refresh, contentDescription = "Refresh Firestore config", tint = ElectricCyanNeon)
-            }
-          }
-
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = PureBlack,
-            border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.4f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-              Text(
-                text = "SESSION READ & WRITE TELEMETRY",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.5.sp),
-                color = TextMuted,
-              )
-              Text(
-                text = "Reads: ${telemetry.reads} (${telemetry.readCalls} calls) • Writes: ${telemetry.writes} • Cache Hits: ${telemetry.cacheHits}",
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-              )
-              if (telemetry.lastUpdatedLabel.isNotBlank()) {
-                Text("Last sync: ${telemetry.lastUpdatedLabel}", style = MaterialTheme.typography.labelSmall, color = ElectricCyanBright)
-              }
-            }
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "Override 13:30 IST off-peak cleanup guard",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-              modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
-            Switch(
-              checked = telemetry.offPeakOverrideEnabled,
-              onCheckedChange = onToggleOffPeakOverride,
-              colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = ElectricCyanNeon),
-              modifier = Modifier.testTag("admin_offpeak_override_switch"),
-            )
           }
 
           OutlinedButton(
-            onClick = onCleanConfigLogsNote,
-            enabled = isOffPeakIstNow || telemetry.offPeakOverrideEnabled,
-            border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.65f)),
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 48.dp)
-              .testTag("admin_clean_logs_button"),
+            onClick = onLockAdmin,
+            border = BorderStroke(1.dp, ElectricCyanNeon),
+            modifier = Modifier.heightIn(min = 48.dp),
           ) {
-            Icon(Icons.Filled.CleaningServices, contentDescription = null, tint = AmberAccent, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("CLEAN 15-DAY CONFIG LOGS (BATCH 80)", color = AmberAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-          }
-
-          Text(
-            text = "Scoped strictly to Firestore telemetry/config logs to stay safely within Spark 20k/day write quota. Core user data & balances remain in Supabase.",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextMuted,
-          )
-        }
-      }
-    }
-
-    // 2. MULTI-QR ROTATION live view
-    item {
-      NeonGlowCard(
-        cornerRadius = 16.dp,
-        borderColor = ElectricCyanNeon.copy(alpha = 0.55f),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = "MULTI-QR ROTATION",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-            color = ElectricCyanNeon,
-          )
-          Text(
-            text = "Save 2–3 UPI QRs in Firestore `app_config/security`. Only the slot set to YES is shown to players in My Wallet.",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-          )
-
-          // LIVE IN MY WALLET pill
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFF061B14),
-            border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("LIVE IN MY WALLET", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = EmeraldVerified)
-                Text(
-                  text = if (appConfig.isUsingFallbackUpi) "Default UPI • $liveUpi" else "${appConfig.activeQrSlots.first().label} • $liveUpi",
-                  style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                  color = Color.White,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-              if (appConfig.isUsingFallbackUpi) {
-                Surface(
-                  shape = RoundedCornerShape(6.dp),
-                  color = AmberContainer,
-                  border = BorderStroke(1.dp, AmberAccent),
-                ) {
-                  Text(
-                    text = "FALLBACK",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.ExtraBold),
-                    color = GoldPodium,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                  )
-                }
-              }
-            }
-          }
-
-          if (appConfig.qrSlots.isNotEmpty()) {
-            appConfig.qrSlots.forEach { slot ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(slot.label, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-                  Text(slot.upiId, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                }
-                Surface(
-                  shape = RoundedCornerShape(6.dp),
-                  color = if (slot.isActive) EmeraldContainer else NeonInputFill,
-                  border = BorderStroke(1.dp, if (slot.isActive) EmeraldVerified else NeonCardBorder.copy(alpha = 0.4f)),
-                ) {
-                  Text(
-                    text = if (slot.isActive) "YES" else "NO",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = if (slot.isActive) EmeraldVerified else TextMuted,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  )
-                }
-              }
-            }
+            Icon(Icons.Filled.Lock, contentDescription = null, tint = ElectricCyanNeon, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Lock", color = ElectricCyanNeon)
           }
         }
       }
     }
 
-    // 3. LIVE WALLET LIMITS & SUPPORT LINKS preview
-    item {
-      NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = "LIVE WALLET LIMITS (app_config/wallet_limits)",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = ElectricCyanNeon,
-          )
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Deposit: ₹${appConfig.minDeposit} – ₹${appConfig.maxDeposit}", style = MaterialTheme.typography.bodySmall, color = Color.White)
-            Text("Withdraw: ₹${appConfig.minWithdraw} – ₹${appConfig.maxWithdraw}", style = MaterialTheme.typography.bodySmall, color = GoldPodium)
-          }
-          HorizontalDivider(color = NeonCardBorder.copy(alpha = 0.25f))
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = ElectricCyanBright, modifier = Modifier.size(16.dp))
-            Text("SUPPORT LINKS (app_config/support_links)", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = ElectricCyanBright)
-          }
-          Text("Tagline: ${appConfig.tagline}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-          Text("Telegram: ${appConfig.supportTelegram.ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text("Instagram: ${appConfig.supportInstagram.ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text("WhatsApp: ${appConfig.supportWhatsapp.ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text("Share Link: ${appConfig.shareLink.ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-      }
-    }
-
-    // 4. BANNED PHONES & LOCK GATE
+    // 2. BANNED PHONES
     item {
       NeonGlowCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1894,29 +1943,18 @@ fun AdminSecurityTabContentV2(
             label = { Text("Reason (optional)") },
             modifier = Modifier.fillMaxWidth(),
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-              onClick = {
-                onBanPhone(phoneToBan, reasonInput)
-                phoneToBan = ""
-                reasonInput = ""
-              },
-              enabled = !isMutating && phoneToBan.length >= 10,
-              colors = ButtonDefaults.buttonColors(containerColor = DangerBg, contentColor = DangerText),
-              border = BorderStroke(1.dp, DangerBorder),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Text("Ban Phone")
-            }
-            OutlinedButton(
-              onClick = onLockAdmin,
-              border = BorderStroke(1.dp, ElectricCyanNeon),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Icon(Icons.Filled.Lock, contentDescription = null, tint = ElectricCyanNeon, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Lock Gate", color = ElectricCyanNeon)
-            }
+          Button(
+            onClick = {
+              onBanPhone(phoneToBan, reasonInput)
+              phoneToBan = ""
+              reasonInput = ""
+            },
+            enabled = !isMutating && phoneToBan.length >= 10,
+            colors = ButtonDefaults.buttonColors(containerColor = DangerBg, contentColor = DangerText),
+            border = BorderStroke(1.dp, DangerBorder),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            Text("Ban Phone")
           }
         }
       }

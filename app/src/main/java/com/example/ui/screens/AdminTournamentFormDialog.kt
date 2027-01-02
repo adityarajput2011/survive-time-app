@@ -97,7 +97,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val FORM_OBSIDIAN_BG = Color(0xFF04070C)
+private val FORM_OBSIDIAN_BG = PureBlack
 private val FORM_MAPS = listOf("IRON CAGE", "Bermuda")
 private val FORM_STATUSES = listOf("upcoming" to "UPCOMING", "live" to "LIVE", "completed" to "COMPLETED")
 

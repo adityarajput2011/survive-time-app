@@ -369,24 +369,32 @@ fun ArenaModeGridCard(
         modifier = Modifier
           .fillMaxWidth()
           .background(NeonCard)
-          .heightIn(min = 52.dp)
+          .heightIn(min = 54.dp)
           .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Icon(
-          imageVector = mode.icon,
-          contentDescription = null,
-          tint = ElectricCyanBright,
-          modifier = Modifier.size(16.dp),
-        )
+        Box(
+          modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(DeepNeonBlueFill),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = mode.icon,
+            contentDescription = null,
+            tint = ElectricCyanBright,
+            modifier = Modifier.size(15.dp),
+          )
+        }
         Text(
           text = mode.gridLabel,
-          style = MaterialTheme.typography.labelMedium.copy(
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.sp,
-            lineHeight = 13.5.sp,
-            letterSpacing = 0.2.sp,
+          style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.5.sp,
+            lineHeight = 14.5.sp,
+            letterSpacing = 0.35.sp,
           ),
           color = Color.White,
           maxLines = 2,

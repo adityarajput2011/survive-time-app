@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.QrCode2
@@ -45,14 +48,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,25 +85,32 @@ import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
 import com.example.ui.components.neonOuterGlow
+import com.example.ui.components.normalizeModeLabel
 import com.example.ui.components.parseIsoToEpochMillis
 import java.util.Locale
 import kotlin.math.abs
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
+import com.example.ui.theme.DangerBg
+import com.example.ui.theme.DangerBorder
+import com.example.ui.theme.DangerText
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.GoldPodium
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
+import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonInputFill
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import com.example.ui.viewmodel.WalletUiState
 import com.example.ui.viewmodel.computeWalletBalanceBreakdown
 import com.example.ui.viewmodel.normalizeJoinDebitTitle
@@ -151,6 +167,10 @@ fun WalletScreen(
 
   val transactionHistory = remember(walletState.requests, walletState.ledgerEntries) {
     buildUnifiedWalletHistory(walletState.requests, walletState.ledgerEntries)
+  }
+  var selectedHistoryFilter by rememberSaveable { mutableStateOf(WalletHistoryFilter.ALL) }
+  val filteredTransactionHistory = remember(transactionHistory, selectedHistoryFilter) {
+    filterWalletHistory(transactionHistory, selectedHistoryFilter)
   }
 
   val addMoneyPreviewAmount = walletState.customDepositText.toIntOrNull()
@@ -218,7 +238,7 @@ fun WalletScreen(
                 .fillMaxWidth()
                 .background(
                   Brush.verticalGradient(
-                    colors = listOf(Color(0xFF061526), NeonCard)
+                    colors = listOf(DeepNeonBlueFill, NeonCard)
                   )
                 )
                 .padding(16.dp),
@@ -377,7 +397,7 @@ fun WalletScreen(
                     Icon(
                       imageVector = Icons.Filled.Payments,
                       contentDescription = null,
-                      tint = EmeraldVerified,
+                      tint = VerifiedBlue,
                       modifier = Modifier.size(18.dp),
                     )
                     Column {
@@ -456,16 +476,22 @@ fun WalletScreen(
               AnimatedVisibility(visible = !visibleSuccessMessage.isNullOrBlank()) {
                 Surface(
                   shape = RoundedCornerShape(12.dp),
-                  color = EmeraldContainer,
-                  border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+                  color = VerifiedBlueContainer,
+                  border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.78f)),
                   modifier = Modifier
                     .fillMaxWidth()
+                    .neonOuterGlow(
+                      glowColor = VerifiedBlueGlow,
+                      cornerRadius = 12.dp,
+                      spread = 4.dp,
+                      layers = 2,
+                    )
                     .testTag("wallet_success_banner"),
                 ) {
                   Text(
                     text = visibleSuccessMessage.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = EmeraldVerified,
+                    color = ElectricCyanNeon,
                     modifier = Modifier.padding(12.dp),
                   )
                 }
@@ -648,31 +674,70 @@ fun WalletScreen(
           }
         }
 
-        // TRANSACTION HISTORY Header
+        // TRANSACTION HISTORY Header + 3 Tabs (ALL, IN, OUT)
         item {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "TRANSACTION HISTORY",
-              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-              color = Color.White,
-            )
-            if (walletState.isLoading) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = ElectricCyanNeon,
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "TRANSACTION HISTORY",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = Color.White,
               )
+              if (walletState.isLoading) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = ElectricCyanNeon,
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("wallet_history_tabs"),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              WalletHistoryFilter.entries.forEach { tab ->
+                val isSelected = selectedHistoryFilter == tab
+                Surface(
+                  onClick = { selectedHistoryFilter = tab },
+                  shape = RoundedCornerShape(10.dp),
+                  color = if (isSelected) DeepNeonBlueFill else NeonCard,
+                  border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.4f),
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("wallet_history_tab_${tab.name.lowercase(Locale.US)}"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(
+                      text = tab.label,
+                      style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp,
+                      ),
+                      color = if (isSelected) ElectricCyanNeon else TextSecondary,
+                      maxLines = 1,
+                      softWrap = false,
+                    )
+                  }
+                }
+              }
             }
           }
         }
 
-        if (!walletState.isLoading && transactionHistory.isEmpty()) {
+        if (!walletState.isLoading && filteredTransactionHistory.isEmpty()) {
           item {
             Surface(
               shape = RoundedCornerShape(12.dp),
@@ -683,7 +748,11 @@ fun WalletScreen(
                 .testTag("wallet_empty_history"),
             ) {
               Text(
-                text = "No wallet transactions yet.",
+                text = when (selectedHistoryFilter) {
+                  WalletHistoryFilter.ALL -> "No wallet transactions yet."
+                  WalletHistoryFilter.IN -> "No incoming transactions yet."
+                  WalletHistoryFilter.OUT -> "No outgoing transactions yet."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
@@ -691,9 +760,12 @@ fun WalletScreen(
             }
           }
         } else {
-          items(items = transactionHistory, key = { it.stableKey }) { historyItem ->
+          items(items = filteredTransactionHistory, key = { it.stableKey }) { historyItem ->
             when (historyItem) {
-              is WalletHistoryItem.RequestItem -> WalletRequestRow(request = historyItem.request)
+              is WalletHistoryItem.RequestItem -> WalletRequestRow(
+                request = historyItem.request,
+                onCopiedFeedback = onCopiedFeedback,
+              )
               is WalletHistoryItem.LedgerItem -> WalletLedgerRow(
                 ledger = historyItem.ledger,
                 tournamentsById = tournamentsById,
@@ -701,8 +773,6 @@ fun WalletScreen(
             }
           }
         }
-
-        // Live Firestore Support & Official Links Footer
       }
     }
   }
@@ -787,7 +857,7 @@ private fun PendingDepositDraftCard(
         .fillMaxWidth()
         .background(
           Brush.verticalGradient(
-            colors = listOf(Color(0xFF061526), NeonCard)
+            colors = listOf(DeepNeonBlueFill, NeonCard)
           )
         )
         .padding(16.dp),
@@ -853,7 +923,7 @@ private fun PendingDepositDraftCard(
       // Inner dark container with Last 4 digits input & counter
       Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF071A26),
+        color = NeonCard,
         border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -880,7 +950,7 @@ private fun PendingDepositDraftCard(
                 Icon(
                   imageVector = Icons.Filled.CheckCircle,
                   contentDescription = "4 digits entered",
-                  tint = EmeraldVerified,
+                  tint = VerifiedBlue,
                   modifier = Modifier.size(20.dp),
                 )
               }
@@ -906,14 +976,14 @@ private fun PendingDepositDraftCard(
               Icon(
                 imageVector = Icons.Filled.CheckCircle,
                 contentDescription = "Valid transaction digits",
-                tint = EmeraldVerified,
+                tint = VerifiedBlue,
                 modifier = Modifier.size(14.dp),
               )
             }
             Text(
               text = "${last4Digits.length}/4 digits • Exact submission date & time will be recorded.",
               style = MaterialTheme.typography.bodySmall,
-              color = if (isLast4Ready) EmeraldVerified else TextSecondary,
+              color = if (isLast4Ready) VerifiedBlue else TextSecondary,
               modifier = Modifier.testTag("pending_payment_digit_counter"),
             )
           }
@@ -974,8 +1044,8 @@ private fun PendingDepositDraftCard(
       ) {
         Text(
           text = "Submit Deposit",
-          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-          color = if (isLast4Ready) Color(0xFF04101A) else Color.White,
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+          color = if (isLast4Ready) TextPrimary else TextMuted,
         )
       }
 
@@ -1040,96 +1110,240 @@ private fun PendingDepositDraftCard(
 }
 
 @Composable
-private fun WalletRequestRow(request: WalletRequest) {
-  val isDeposit = request.type.lowercase() == "deposit"
-  val (statusColor, statusBg) = when (request.status.lowercase()) {
-    "approved" -> EmeraldVerified to EmeraldContainer
-    "rejected" -> AmberWarm to AmberContainer
-    else -> AmberAccent to AmberContainer
+private fun WalletRequestRow(
+  request: WalletRequest,
+  onCopiedFeedback: (String) -> Unit,
+) {
+  val clipboard = LocalClipboardManager.current
+  val context = LocalContext.current
+  val isDeposit = request.type.lowercase(Locale.US) == "deposit"
+  val isRedeem = !isDeposit && (
+    WalletRules.isRedeemRequest(request.upi_id) ||
+      !request.redeem_code.isNullOrBlank() ||
+      request.utr_reference?.contains("redeem", ignoreCase = true) == true
+    )
+  val statusLower = request.status.trim().lowercase(Locale.US)
+  val badgeText = when {
+    !isDeposit && statusLower in setOf("approved", "completed", "paid") -> "APPROVED"
+    !isDeposit && statusLower in setOf("rejected", "refunded") -> "REJECTED"
+    !isDeposit -> "PENDING"
+    statusLower == "approved" -> "APPROVED"
+    statusLower == "rejected" -> "REJECTED"
+    else -> "PENDING"
   }
+  val (statusColor, statusBg, statusBorder) = when (badgeText) {
+    "APPROVED" -> Triple(ElectricCyanNeon, VerifiedBlueContainer, VerifiedBlue.copy(alpha = 0.85f))
+    "REJECTED" -> Triple(DangerText, DangerBg, DangerBorder)
+    else -> Triple(AmberAccent, AmberContainer, AmberAccent.copy(alpha = 0.55f))
+  }
+  val redeemCodeValue = if (isRedeem && badgeText == "APPROVED") request.resolvedRedeemCode() else null
 
   NeonGlowCard(
     cornerRadius = 14.dp,
-    modifier = Modifier.fillMaxWidth(),
+    borderColor = ElectricCyanNeon.copy(alpha = 0.55f),
+    outerGlowColor = NeonCardOuterGlow,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("wallet_request_row_${request.id}"),
   ) {
-    Row(
+    Column(
       modifier = Modifier
         .fillMaxWidth()
         .padding(14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = DeepNeonBlueFill,
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Icon(
-          imageVector = if (isDeposit) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
-          contentDescription = request.type,
-          tint = if (isDeposit) ElectricCyan else ElectricCyanBright,
-          modifier = Modifier.padding(10.dp),
-        )
-      }
-
-      Column(modifier = Modifier.weight(1f)) {
-        val isRedeem = !isDeposit && WalletRules.isRedeemRequest(request.upi_id)
-        Text(
-          text = when {
-            isDeposit -> "Deposit"
-            isRedeem -> "Redeem Code"
-            else -> "UPI Withdrawal"
-          },
-          style = MaterialTheme.typography.titleSmall,
-          color = Color.White,
-        )
-        val refLabel = if (isDeposit) {
-          WalletRules.formatDepositRefLabel(request.utr_reference)
-        } else {
-          val escrowNote = when {
-            request.escrow_deducted == true && request.status.equals("pending", ignoreCase = true) -> " • Held from Winnings"
-            request.escrow_deducted == true && request.status.equals("rejected", ignoreCase = true) -> " • Refunded"
-            request.escrow_deducted == true && request.status.equals("approved", ignoreCase = true) -> " • Paid"
-            else -> ""
-          }
-          WalletRules.formatWithdrawDestinationLabel(request.upi_id) + escrowNote
-        }
-        Text(
-          text = refLabel,
-          style = MaterialTheme.typography.labelMedium,
-          color = TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = formatIsoTimestamp(request.created_at),
-          style = MaterialTheme.typography.bodySmall,
-          color = TextMuted,
-        )
-      }
-
-      Column(horizontalAlignment = Alignment.End) {
-        Text(
-          text = "${if (isDeposit) "+" else "-"}${formatCurrency(request.amount)}",
-          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-          color = if (isDeposit) EmeraldVerified else Color.White,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        val badgeText = when {
-          !isDeposit && request.status.equals("approved", ignoreCase = true) -> "PAID"
-          !isDeposit && request.status.equals("rejected", ignoreCase = true) && request.escrow_deducted == true -> "REFUNDED"
-          else -> request.status.uppercase()
-        }
         Surface(
-          shape = RoundedCornerShape(6.dp),
-          color = statusBg,
+          shape = RoundedCornerShape(10.dp),
+          color = DeepNeonBlueFill,
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.4f)),
         ) {
-          Text(
-            text = badgeText,
-            style = MaterialTheme.typography.labelSmall,
-            color = statusColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          Icon(
+            imageVector = when {
+              isDeposit -> Icons.Filled.ArrowDownward
+              isRedeem -> Icons.Filled.ConfirmationNumber
+              else -> Icons.Filled.ArrowUpward
+            },
+            contentDescription = request.type,
+            tint = when {
+              isDeposit -> ElectricCyan
+              isRedeem -> VerifiedBlue
+              else -> ElectricCyanBright
+            },
+            modifier = Modifier.padding(10.dp),
           )
         }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = when {
+              isDeposit -> "Deposit"
+              isRedeem -> "REDEEM CODE"
+              else -> "UPI WITHDRAWAL"
+            },
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color.White,
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          val refLabel = when {
+            isDeposit -> WalletRules.formatDepositRefLabel(request.utr_reference)
+            isRedeem -> WalletRules.extractRedeemEmail(request.upi_id)
+              .ifBlank { request.upi_id?.trim().orEmpty().ifBlank { "-" } }
+            else -> request.upi_id?.trim()?.takeIf { it.isNotEmpty() } ?: "-"
+          }
+          Text(
+            text = refLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+            softWrap = true,
+            maxLines = Int.MAX_VALUE,
+            overflow = TextOverflow.Clip,
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = formatIsoTimestamp(request.created_at),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted,
+          )
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            text = "${if (isDeposit) "+" else "-"}${formatCurrency(request.amount)}",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = if (isDeposit) VerifiedBlue else Color.White,
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = statusBg,
+            border = BorderStroke(1.dp, statusBorder),
+            modifier = if (badgeText == "APPROVED") {
+              Modifier.neonOuterGlow(
+                glowColor = VerifiedBlueGlow,
+                cornerRadius = 6.dp,
+                spread = 4.dp,
+                layers = 2,
+              )
+            } else {
+              Modifier
+            },
+          ) {
+            Text(
+              text = badgeText,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = statusColor,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+          }
+        }
+      }
+
+      if (!redeemCodeValue.isNullOrBlank()) {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = PureBlack,
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wallet_redeem_code_box_${request.id}"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = "REDEEM CODE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  letterSpacing = 0.8.sp,
+                ),
+                color = ElectricCyanNeon,
+              )
+              Text(
+                text = redeemCodeValue,
+                style = MaterialTheme.typography.titleMedium.copy(
+                  fontWeight = FontWeight.ExtraBold,
+                  fontFamily = FontFamily.Monospace,
+                  letterSpacing = 0.8.sp,
+                ),
+                color = Color.White,
+                softWrap = true,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
+              )
+            }
+            IconButton(
+              onClick = {
+                clipboard.setText(AnnotatedString(redeemCodeValue))
+                Toast.makeText(context, "Redeem code copied", Toast.LENGTH_SHORT).show()
+                onCopiedFeedback("Redeem code copied: $redeemCodeValue")
+              },
+              modifier = Modifier.testTag("wallet_copy_redeem_${request.id}"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.ContentCopy,
+                contentDescription = "Copy redeem code",
+                tint = ElectricCyanNeon,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
+      }
+
+      if (!request.admin_note.isNullOrBlank() && (isRedeem || badgeText == "REJECTED")) {
+        Text(
+          text = request.admin_note.trim(),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+          softWrap = true,
+          maxLines = Int.MAX_VALUE,
+          overflow = TextOverflow.Clip,
+        )
+      }
+    }
+  }
+}
+
+enum class WalletHistoryFilter(val label: String) {
+  ALL("ALL"),
+  IN("IN"),
+  OUT("OUT"),
+}
+
+fun filterWalletHistory(
+  items: List<WalletHistoryItem>,
+  filter: WalletHistoryFilter,
+): List<WalletHistoryItem> {
+  return when (filter) {
+    WalletHistoryFilter.ALL -> items
+    WalletHistoryFilter.IN -> items.filter { item ->
+      when (item) {
+        is WalletHistoryItem.RequestItem ->
+          item.request.type.equals("deposit", ignoreCase = true)
+        is WalletHistoryItem.LedgerItem ->
+          item.ledger.resolvedDirection().equals("credit", ignoreCase = true)
+      }
+    }
+    WalletHistoryFilter.OUT -> items.filter { item ->
+      when (item) {
+        is WalletHistoryItem.RequestItem ->
+          item.request.type.equals("withdrawal", ignoreCase = true)
+        is WalletHistoryItem.LedgerItem ->
+          !item.ledger.resolvedDirection().equals("credit", ignoreCase = true)
       }
     }
   }
@@ -1140,25 +1354,134 @@ sealed class WalletHistoryItem(
   val createdAt: String?,
 ) {
   data class RequestItem(val request: WalletRequest) :
-    WalletHistoryItem("req_${request.id}", request.created_at)
+    WalletHistoryItem(
+      "req_${request.id.trim().ifEmpty { "${request.type}_${request.amount}_${request.created_at}" }}",
+      request.created_at,
+    )
 
   data class LedgerItem(val ledger: WalletLedgerEntry) :
-    WalletHistoryItem("ledger_${ledger.id}", ledger.created_at)
+    WalletHistoryItem(
+      "ledger_${ledger.id.trim().ifEmpty { "${ledger.type}_${ledger.request_id}_${ledger.tournament_id}_${ledger.amount}_${ledger.created_at}" }}",
+      ledger.created_at,
+    )
 }
 
 fun buildUnifiedWalletHistory(
   requests: List<WalletRequest>,
   ledgerEntries: List<WalletLedgerEntry>,
 ): List<WalletHistoryItem> {
-  val approvedNotes = requests
+  val distinctRequests = requests.distinctBy { req ->
+    req.id.trim().ifEmpty { "${req.type}_${req.amount}_${req.created_at}" }
+  }
+  val withdrawalRequests = distinctRequests.filter { it.type.equals("withdrawal", ignoreCase = true) }
+  val depositRequests = distinctRequests.filter { it.type.equals("deposit", ignoreCase = true) }
+  val withdrawalRequestIds = withdrawalRequests
+    .mapNotNull { it.id.trim().lowercase(Locale.US).takeIf(String::isNotEmpty) }
+    .toSet()
+  val depositRequestIds = depositRequests
+    .mapNotNull { it.id.trim().lowercase(Locale.US).takeIf(String::isNotEmpty) }
+    .toSet()
+  val allRequestIds = withdrawalRequestIds + depositRequestIds
+  val rejectedWithdrawals = withdrawalRequests.filter {
+    it.status.trim().lowercase(Locale.US) in setOf("rejected", "refunded")
+  }
+  val approvedNotes = distinctRequests
     .filter { it.status.equals("approved", ignoreCase = true) }
     .mapNotNull { it.admin_note?.trim()?.lowercase(Locale.US)?.takeIf(String::isNotEmpty) }
     .toSet()
 
-  val requestItems = requests.map { WalletHistoryItem.RequestItem(it) }
-  val ledgerItems = ledgerEntries
+  val distinctLedger = ledgerEntries.distinctBy { entry ->
+    entry.id.trim().ifEmpty {
+      "${entry.type}_${entry.request_id}_${entry.tournament_id}_${entry.amount}_${entry.created_at}"
+    }
+  }
+  val serverJoinTournamentIds = distinctLedger
+    .filter { !it.id.startsWith("local_join_") && !it.tournament_id.isNullOrBlank() && it.resolvedDirection() == "debit" }
+    .mapNotNull { it.tournament_id?.trim()?.lowercase(Locale.US)?.takeIf(String::isNotEmpty) }
+    .toSet()
+  val remainingMatchRefundAmounts = distinctLedger
+    .filter { isMatchRefundTransaction(it) }
+    .map { abs(it.amount) }
+    .toMutableList()
+
+  val requestItems = distinctRequests.map { WalletHistoryItem.RequestItem(it) }
+  val ledgerItems = distinctLedger
     .filter { entry ->
+      val entryId = entry.id.trim()
+      if (entryId.startsWith("local_withdraw_hold_")) {
+        return@filter false
+      }
+      if (entryId.startsWith("local_join_")) {
+        val tid = entry.tournament_id?.trim()?.lowercase(Locale.US).orEmpty()
+        if (tid.isNotEmpty() && tid in serverJoinTournamentIds) {
+          return@filter false
+        }
+      }
+
+      val entryReqId = entry.request_id?.trim()?.lowercase(Locale.US).orEmpty()
+      if (entryReqId.isNotEmpty() && entryReqId in allRequestIds) {
+        return@filter false
+      }
+
+      val typeLower = entry.type.orEmpty().trim().lowercase(Locale.US)
+      val statusLower = entry.status.orEmpty().trim().lowercase(Locale.US)
       val reasonLower = entry.resolvedTitle()?.lowercase(Locale.US).orEmpty()
+
+      // Never render withdrawal escrow hold, withdrawal approval, or withdrawal-rejection refund rows as separate cards
+      if (reasonLower.startsWith("withdrawal request held") ||
+        reasonLower.contains("withdrawal rejected refund") ||
+        reasonLower == "withdrawal approved" ||
+        reasonLower.contains("withdrawal escrow")
+      ) {
+        return@filter false
+      }
+
+      if (typeLower == "withdrawal") {
+        // Admin manual debit writes type='withdrawal', status='completed', request_id=null; keep only those.
+        val isAdminManualDebit = entryReqId.isEmpty() &&
+          statusLower == "completed" &&
+          !reasonLower.startsWith("withdrawal")
+        if (!isAdminManualDebit) {
+          return@filter false
+        }
+      }
+
+      val isMatchRefundDepositEcho = typeLower == "deposit" &&
+        (statusLower.isEmpty() || statusLower == "completed") &&
+        entryReqId.isEmpty() &&
+        entry.tournament_id.isNullOrBlank() &&
+        (
+          (
+            entry.utr_ref.isNullOrBlank() &&
+              entry.title.isNullOrBlank() &&
+              entry.reason.isNullOrBlank() &&
+              entry.description.isNullOrBlank() &&
+              entry.bucket.isNullOrBlank()
+            ) ||
+            reasonLower.startsWith("match refund") ||
+            reasonLower.startsWith("refund for cancelled match")
+          )
+      if (isMatchRefundDepositEcho) {
+        val matchedIndex = remainingMatchRefundAmounts.indexOfFirst { refundAmt ->
+          abs(refundAmt - abs(entry.amount)) < 0.01
+        }
+        if (matchedIndex >= 0) {
+          remainingMatchRefundAmounts.removeAt(matchedIndex)
+          return@filter false
+        }
+      }
+
+      if (typeLower == "refund") {
+        val isTournamentRefund = !entry.tournament_id.isNullOrBlank() ||
+          reasonLower.contains("match refund") ||
+          reasonLower.contains("tournament refund")
+        val matchesRejectedWithdrawal = entry.tournament_id.isNullOrBlank() &&
+          rejectedWithdrawals.any { abs(it.amount - abs(entry.amount)) < 0.01 }
+        if (!isTournamentRefund && (reasonLower.contains("withdrawal") || matchesRejectedWithdrawal)) {
+          return@filter false
+        }
+      }
+
       if (reasonLower.startsWith("joined match") ||
         reasonLower.startsWith("joined tournament") ||
         !entry.tournament_id.isNullOrBlank()
@@ -1168,37 +1491,26 @@ fun buildUnifiedWalletHistory(
 
       val isExplicitAdminAdjust = reasonLower.startsWith("admin winnings credit") ||
         reasonLower.startsWith("admin deposit credit") ||
-        reasonLower.startsWith("admin debit") ||
-        reasonLower.contains("withdrawal rejected refund")
+        reasonLower.startsWith("admin debit")
       if (isExplicitAdminAdjust) {
         return@filter true
       }
 
-      val isWithdrawHoldEcho = reasonLower.startsWith("withdrawal request held") &&
-        requests.any { req ->
-          req.type.equals("withdrawal", ignoreCase = true) && (
-            (!entry.request_id.isNullOrBlank() && req.id == entry.request_id) ||
-              (abs(req.amount - abs(entry.amount)) < 0.01 && req.escrow_deducted == true)
-            )
-        }
-      if (isWithdrawHoldEcho) {
-        return@filter false
-      }
-
+      val isDepositRequestEcho = typeLower == "deposit" &&
+        statusLower in setOf("pending", "approved", "rejected") &&
+        depositRequests.any { abs(it.amount - abs(entry.amount)) < 0.01 }
       val isDepositApproveEcho = reasonLower == "upi deposit approved" &&
-        requests.any {
-          it.type.equals("deposit", ignoreCase = true) &&
-            it.status.equals("approved", ignoreCase = true) &&
+        depositRequests.any {
+          it.status.equals("approved", ignoreCase = true) &&
             abs(it.amount - entry.amount) < 0.01
         }
       val isWithdrawApproveEcho = reasonLower == "withdrawal approved" &&
-        requests.any {
-          it.type.equals("withdrawal", ignoreCase = true) &&
-            it.status.equals("approved", ignoreCase = true) &&
+        withdrawalRequests.any {
+          it.status.equals("approved", ignoreCase = true) &&
             abs(it.amount - entry.amount) < 0.01
         }
       val isAdminNoteEcho = reasonLower.isNotEmpty() && reasonLower in approvedNotes
-      !isDepositApproveEcho && !isWithdrawApproveEcho && !isAdminNoteEcho
+      !isDepositRequestEcho && !isDepositApproveEcho && !isWithdrawApproveEcho && !isAdminNoteEcho
     }
     .map { WalletHistoryItem.LedgerItem(it) }
 
@@ -1215,8 +1527,37 @@ fun isJoinMatchTransaction(ledger: WalletLedgerEntry): Boolean {
   return isJoinTitle || hasTournamentRef
 }
 
+fun isMatchRefundTransaction(ledger: WalletLedgerEntry): Boolean {
+  val typeLower = ledger.type.orEmpty().trim().lowercase(Locale.US)
+  val titleLower = ledger.resolvedTitle().orEmpty().trim().lowercase(Locale.US)
+  if (titleLower.contains("withdrawal rejected refund") || !ledger.request_id.isNullOrBlank()) {
+    return false
+  }
+  return typeLower == "refund" ||
+    titleLower.startsWith("match refund") ||
+    titleLower.startsWith("refund for cancelled match")
+}
+
 fun formatJoinTransactionTitle(ledger: WalletLedgerEntry): String {
   return normalizeJoinDebitTitle(ledger.resolvedTitle(), ledger.mode) ?: "Joined match : MATCH"
+}
+
+fun formatMatchRefundTitle(ledger: WalletLedgerEntry): String {
+  val raw = ledger.resolvedTitle().orEmpty().trim()
+  val suffix = when {
+    raw.startsWith("Match refund", ignoreCase = true) ->
+      raw.substringAfter(":", missingDelimiterValue = "").trim()
+    raw.startsWith("Refund for cancelled match", ignoreCase = true) ->
+      raw.substringAfter(":", missingDelimiterValue = "").trim()
+    else -> ""
+  }
+  val modeSource = suffix.ifBlank { ledger.mode?.trim().orEmpty() }
+  val modeUpper = if (modeSource.isNotBlank()) {
+    normalizeModeLabel(modeSource).uppercase(Locale.US)
+  } else {
+    "MATCH"
+  }
+  return "Match refund: $modeUpper"
 }
 
 fun resolveJoinTransactionSubtitle(
@@ -1265,13 +1606,18 @@ private fun WalletLedgerRow(
 ) {
   val isCredit = ledger.resolvedDirection().equals("credit", ignoreCase = true)
   val isTournamentJoin = isJoinMatchTransaction(ledger)
-  val titleText = if (isTournamentJoin) {
-    formatJoinTransactionTitle(ledger)
-  } else {
-    ledger.resolvedTitle() ?: if (isCredit) "Wallet Credit" else "Wallet Debit"
+  val isMatchRefund = isMatchRefundTransaction(ledger)
+  val titleText = when {
+    isTournamentJoin -> formatJoinTransactionTitle(ledger)
+    isMatchRefund -> formatMatchRefundTitle(ledger)
+    else -> ledger.resolvedTitle() ?: when (ledger.type?.trim()?.lowercase(Locale.US)) {
+      "refund" -> "Match refund: MATCH"
+      "prize" -> "Tournament Prize"
+      else -> if (isCredit) "Wallet Credit" else "Wallet Debit"
+    }
   }
   val subLabel = when {
-    isTournamentJoin -> resolveJoinTransactionSubtitle(ledger, tournamentsById)
+    isTournamentJoin || isMatchRefund -> resolveJoinTransactionSubtitle(ledger, tournamentsById)
     !ledger.subtitle.isNullOrBlank() -> ledger.subtitle.trim()
     !ledger.bucket.isNullOrBlank() -> "${ledger.bucket.replaceFirstChar { it.uppercase() }} Adjustment"
     else -> "Wallet Ledger"
@@ -1280,19 +1626,23 @@ private fun WalletLedgerRow(
   val isAdminAdjust = titleText.startsWith("Admin ", ignoreCase = true)
   val (badgeText, badgeColor, badgeBg) = when {
     isTournamentJoin -> Triple("JOINED", ElectricCyanBright, DeepNeonBlueFill)
+    isMatchRefund -> Triple("REFUNDED", ElectricCyanNeon, VerifiedBlueContainer)
     explicitStatus != null -> Triple(
       explicitStatus,
-      if (isCredit) EmeraldVerified else AmberWarm,
-      if (isCredit) EmeraldContainer else AmberContainer,
+      if (isCredit) ElectricCyanNeon else AmberWarm,
+      if (isCredit) VerifiedBlueContainer else AmberContainer,
     )
-    isAdminAdjust && isCredit -> Triple("APPROVED", EmeraldVerified, EmeraldContainer)
+    isAdminAdjust && isCredit -> Triple("APPROVED", ElectricCyanNeon, VerifiedBlueContainer)
     isAdminAdjust -> Triple("COMPLETED", AmberWarm, AmberContainer)
-    isCredit -> Triple("CREDIT", EmeraldVerified, EmeraldContainer)
+    isCredit -> Triple("CREDIT", ElectricCyanNeon, VerifiedBlueContainer)
     else -> Triple("DEBIT", AmberWarm, AmberContainer)
   }
+  val hasCyanGlowBadge = isMatchRefund || (isCredit && !isTournamentJoin)
 
   NeonGlowCard(
     cornerRadius = 14.dp,
+    borderColor = ElectricCyanNeon.copy(alpha = if (isMatchRefund) 0.55f else 0.45f),
+    outerGlowColor = NeonCardOuterGlow,
     modifier = Modifier
       .fillMaxWidth()
       .testTag("wallet_ledger_row_${ledger.id}"),
@@ -1301,17 +1651,18 @@ private fun WalletLedgerRow(
       modifier = Modifier
         .fillMaxWidth()
         .padding(14.dp),
-      verticalAlignment = Alignment.CenterVertically,
+      verticalAlignment = Alignment.Top,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Surface(
         shape = RoundedCornerShape(10.dp),
         color = DeepNeonBlueFill,
+        border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
       ) {
         Icon(
           imageVector = if (isCredit) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
           contentDescription = titleText,
-          tint = if (isCredit) EmeraldVerified else AmberAccent,
+          tint = if (isCredit) VerifiedBlue else AmberAccent,
           modifier = Modifier.padding(10.dp),
         )
       }
@@ -1326,12 +1677,12 @@ private fun WalletLedgerRow(
         )
         Text(
           text = subLabel,
-          style = if (isTournamentJoin) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelMedium,
+          style = if (isTournamentJoin || isMatchRefund) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelMedium,
           color = TextSecondary,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        if (!isTournamentJoin) {
+        if (!isTournamentJoin && !isMatchRefund) {
           Text(
             text = formatIsoTimestamp(ledger.created_at),
             style = MaterialTheme.typography.bodySmall,
@@ -1344,16 +1695,27 @@ private fun WalletLedgerRow(
         Text(
           text = "${if (isCredit) "+" else "-"}${formatCurrency(abs(ledger.amount))}",
           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-          color = if (isCredit) EmeraldVerified else AmberWarm,
+          color = if (isCredit) VerifiedBlue else AmberWarm,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Surface(
           shape = RoundedCornerShape(6.dp),
           color = badgeBg,
+          border = if (hasCyanGlowBadge) BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.85f)) else null,
+          modifier = if (hasCyanGlowBadge) {
+            Modifier.neonOuterGlow(
+              glowColor = VerifiedBlueGlow,
+              cornerRadius = 6.dp,
+              spread = 4.dp,
+              layers = 2,
+            )
+          } else {
+            Modifier
+          },
         ) {
           Text(
             text = badgeText,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = badgeColor,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
           )

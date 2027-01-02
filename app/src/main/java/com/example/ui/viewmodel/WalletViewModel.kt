@@ -208,15 +208,6 @@ class WalletViewModel(
           _uiState.update { current ->
             val mergedLedger = if (fetchedLedger != null) {
               val pendingLocalRows = current.ledgerEntries.filter { local ->
-                if (local.id.startsWith("local_withdraw_hold_")) {
-                  val localReqId = local.request_id?.trim().orEmpty()
-                  val matchedOnServer = fetchedLedger.any { remote ->
-                    (localReqId.isNotEmpty() && remote.request_id == localReqId) ||
-                      (remote.resolvedTitle().orEmpty().contains("Withdrawal Request Held", ignoreCase = true) &&
-                        abs(abs(remote.amount) - abs(local.amount)) < 0.01)
-                  }
-                  return@filter !matchedOnServer
-                }
                 if (!local.id.startsWith("local_join_")) return@filter false
                 val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
                 val matchedOnServer = fetchedLedger.any { remote ->
@@ -329,15 +320,6 @@ class WalletViewModel(
       val nextLedger = if (ledgerResult is RepoResult.Success) {
         val fetchedLedger = ledgerResult.data
         val pendingLocalRows = current.ledgerEntries.filter { local ->
-          if (local.id.startsWith("local_withdraw_hold_")) {
-            val localReqId = local.request_id?.trim().orEmpty()
-            val matchedOnServer = fetchedLedger.any { remote ->
-              (localReqId.isNotEmpty() && remote.request_id == localReqId) ||
-                (remote.resolvedTitle().orEmpty().contains("Withdrawal Request Held", ignoreCase = true) &&
-                  abs(abs(remote.amount) - abs(local.amount)) < 0.01)
-            }
-            return@filter !matchedOnServer
-          }
           if (!local.id.startsWith("local_join_")) return@filter false
           val localMs = parseIsoToEpochMillis(local.created_at) ?: 0L
           val matchedOnServer = fetchedLedger.any { remote ->
@@ -716,35 +698,15 @@ class WalletViewModel(
           val methodText = if (state.withdrawMethod == WithdrawMethod.REDEEM) "Redeem Code" else "UPI"
           val amountLabel = if (amount % 1.0 == 0.0) amount.toInt().toString() else String.format(Locale.US, "%.2f", amount)
           val msg = "$methodText withdrawal of ₹$amountLabel submitted. Amount held from Winnings."
-          val holdEntry = WalletLedgerEntry(
-            id = "local_withdraw_hold_${created.id}",
-            user_id = userId,
-            direction = "debit",
-            type = "withdrawal",
-            bucket = "winnings",
-            amount = created.amount,
-            title = "Withdrawal Request Held",
-            subtitle = "$methodText • Held from Winnings • PENDING",
-            reason = "Withdrawal escrow hold ($methodText)",
-            status = "HELD",
-            request_id = created.id,
-            created_at = created.created_at ?: epochMillisToIsoUtc(clockMs()),
-          )
           _uiState.update { current ->
             val nextRequests = if (current.requests.any { it.id == created.id }) {
               current.requests.map { if (it.id == created.id) created else it }
             } else {
               listOf(created) + current.requests
             }
-            val nextLedger = if (current.ledgerEntries.any { it.request_id == created.id && it.resolvedDirection() == "debit" }) {
-              current.ledgerEntries
-            } else {
-              listOf(holdEntry) + current.ledgerEntries
-            }
             current.copy(
               isSubmitting = false,
               requests = nextRequests,
-              ledgerEntries = nextLedger,
               showWithdrawModal = false,
               pendingWithdrawIdempotencyKey = null,
               withdrawAmountText = "",

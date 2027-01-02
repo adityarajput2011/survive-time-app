@@ -565,7 +565,10 @@ class AdminStatsViewModel(
     }
   }
 
-  fun deleteTournament(tournamentId: String) {
+  fun deleteTournament(
+    tournamentId: String,
+    onSuccess: () -> Unit = {},
+  ) {
     if (!_uiState.value.isAdminUnlocked) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
@@ -583,6 +586,8 @@ class AdminStatsViewModel(
               },
             )
           }
+          onSuccess()
+          loadDashboard(silent = true)
         }
         is RepoResult.Error -> {
           _uiState.update { it.copy(isMutating = false, errorMessage = res.message) }
@@ -775,12 +780,13 @@ class AdminStatsViewModel(
     requestId: String,
     newStatus: String,
     adminNote: String? = null,
+    redeemCode: String? = null,
     onSuccess: (updated: WalletRequest, message: String) -> Unit = { _, _ -> },
   ) {
     if (!_uiState.value.isAdminUnlocked || _uiState.value.isMutating) return
     viewModelScope.launch {
       _uiState.update { it.copy(isMutating = true, errorMessage = null, actionMessage = null) }
-      when (val res = adminStatsRepository.updateWalletRequestStatus(requestId, newStatus, adminNote)) {
+      when (val res = adminStatsRepository.updateWalletRequestStatus(requestId, newStatus, adminNote, redeemCode)) {
         is RepoResult.Success -> {
           val updated = res.data
           val isRejectedEscrowWithdraw = updated.type.equals("withdrawal", ignoreCase = true) &&

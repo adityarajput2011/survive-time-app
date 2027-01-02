@@ -56,8 +56,10 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
+import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
+import com.example.ui.components.neonCrystalBorderBrush
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
 import com.example.ui.components.parseIsoToEpochMillis
@@ -67,10 +69,14 @@ import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.GoldPodium
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
+import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.NeonPurpleGlow
+import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -78,7 +84,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val COMPLETED_DETAILS_BG = Color(0xFF04070C)
+private val COMPLETED_DETAILS_BG = PureBlack
 
 private fun formatCompletedSubtitle(tournament: Tournament): String {
   val epoch = parseIsoToEpochMillis(tournament.effectiveStartRaw)
@@ -237,14 +243,15 @@ fun CompletedMatchDetailsContent(
         Surface(
           shape = RoundedCornerShape(16.dp),
           color = NeonCard,
-          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
+          border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.68f)),
           modifier = Modifier
             .fillMaxWidth()
             .neonOuterGlow(
               glowColor = NeonCardOuterGlow,
               cornerRadius = 16.dp,
-              spread = 3.dp,
+              spread = 2.5.dp,
               layers = 2,
+              secondaryGlowColor = NeonPurpleGlow,
             )
             .testTag("completed_summary_card"),
         ) {
@@ -292,7 +299,7 @@ fun CompletedMatchDetailsContent(
                   )
                   Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF0A1B2A),
+                    color = DeepNeonBlueFill,
                     border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.42f)),
                   ) {
                     Text(
@@ -375,15 +382,16 @@ fun CompletedMatchDetailsContent(
 
           Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF061B26),
-            border = BorderStroke(1.2.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+            color = NeonCard,
+            border = BorderStroke(1.2.dp, neonCrystalBorderBrush(cyanAlpha = 0.90f, purpleAlpha = 0.75f)),
             modifier = Modifier
               .fillMaxWidth()
               .neonOuterGlow(
-                glowColor = ElectricCyanNeon.copy(alpha = 0.36f),
+                glowColor = ElectricCyanNeon.copy(alpha = 0.30f),
                 cornerRadius = 16.dp,
-                spread = 4.dp,
-                layers = 3,
+                spread = 2.5.dp,
+                layers = 2,
+                secondaryGlowColor = NeonPurpleGlow,
               )
               .testTag("completed_personal_result_banner"),
           ) {
@@ -530,14 +538,15 @@ private fun CompletedWinnersCard(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
+    border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
     modifier = Modifier
       .fillMaxWidth()
       .neonOuterGlow(
         glowColor = NeonCardOuterGlow,
         cornerRadius = 14.dp,
-        spread = 2.dp,
-        layers = 1,
+        spread = 2.5.dp,
+        layers = 2,
+        secondaryGlowColor = NeonPurpleGlow,
       )
       .testTag("completed_winners_card"),
   ) {
@@ -701,9 +710,16 @@ private fun CompletedPrizesCard(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
+    border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
     modifier = Modifier
       .fillMaxWidth()
+      .neonOuterGlow(
+        glowColor = NeonCardOuterGlow,
+        cornerRadius = 14.dp,
+        spread = 2.5.dp,
+        layers = 2,
+        secondaryGlowColor = NeonPurpleGlow,
+      )
       .testTag("completed_prizes_card"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -803,9 +819,16 @@ private fun CompletedPlayersCard(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
+    border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
     modifier = Modifier
       .fillMaxWidth()
+      .neonOuterGlow(
+        glowColor = NeonCardOuterGlow,
+        cornerRadius = 14.dp,
+        spread = 2.5.dp,
+        layers = 2,
+        secondaryGlowColor = NeonPurpleGlow,
+      )
       .testTag("completed_players_card"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -956,84 +979,146 @@ private fun CompletedPlayersCard(
 
 @Composable
 private fun CompletedRulesCard(rules: List<String>) {
-  Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("completed_rules_card"),
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+    // Important Rule - Screen Recording Required notice
+    Surface(
+      shape = RoundedCornerShape(14.dp),
+      color = AmberContainer,
+      border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
+      modifier = Modifier.fillMaxWidth(),
     ) {
-      Text(
-        text = "Match rules",
-        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-        color = Color.White,
-      )
-
-      // Important Rule - Screen Recording Required notice
-      Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = AmberContainer,
-        border = BorderStroke(1.dp, AmberWarm.copy(alpha = 0.65f)),
-        modifier = Modifier.fillMaxWidth(),
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
       ) {
-        Column(
-          modifier = Modifier.padding(12.dp),
-          verticalArrangement = Arrangement.spacedBy(5.dp),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Info,
-              contentDescription = null,
-              tint = AmberAccent,
-              modifier = Modifier.size(16.dp),
-            )
-            Text(
-              text = "Important Rule - Screen Recording Required",
-              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-              color = AmberAccent,
-            )
-          }
-          Text(
-            text = "• Start screen recording before entering the room.",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+          Icon(
+            imageVector = Icons.Filled.Info,
+            contentDescription = null,
+            tint = AmberAccent,
+            modifier = Modifier.size(16.dp),
           )
           Text(
-            text = "• Provide recording if requested by the Management Team. No recording = No winning & No refund.",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+            text = "Important Rule - Screen Recording Required",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+            color = AmberAccent,
           )
         }
+        Text(
+          text = "• Start screen recording before entering the room.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+        Text(
+          text = "• Provide recording if requested by the Management Team. No recording = No winning & No refund.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
       }
+    }
 
-      rules.forEachIndexed { idx, ruleText ->
+    NeonGlowCard(
+      cornerRadius = 16.dp,
+      containerColor = NeonCard,
+      borderBrush = neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.72f),
+      secondaryGlowColor = NeonPurpleGlow,
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("completed_rules_card"),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.Top,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = "${idx + 1}.",
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.ExtraBold),
-            color = ElectricCyanBright,
-            modifier = Modifier.width(20.dp),
+            text = "MATCH RULES & REGULATIONS",
+            style = MaterialTheme.typography.titleSmall.copy(
+              fontWeight = FontWeight.Bold,
+              letterSpacing = 0.5.sp,
+            ),
+            color = ElectricSkyCyan,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+              .weight(1f)
+              .padding(end = 8.dp),
           )
-          Text(
-            text = ruleText,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
-            modifier = Modifier.weight(1f),
-          )
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = DeepNeonBlueFill,
+            border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
+          ) {
+            Text(
+              text = "${rules.size} Rules",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = ElectricSkyCyan,
+              maxLines = 1,
+              softWrap = false,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+          }
+        }
+
+        HorizontalDivider(
+          thickness = 1.dp,
+          color = NeonCardBorder.copy(alpha = 0.35f),
+        )
+
+        rules.forEachIndexed { idx, ruleText ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(7.dp),
+              color = NeonInputFill,
+              border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
+              modifier = Modifier.size(28.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Text(
+                  text = idx.toString(),
+                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                  color = ElectricSkyCyan,
+                )
+              }
+            }
+            Box(
+              modifier = Modifier
+                .width(1.dp)
+                .height(20.dp)
+                .background(NeonCardBorder.copy(alpha = 0.28f)),
+            )
+            Text(
+              text = ruleText,
+              style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+              ),
+              color = TextPrimary,
+              modifier = Modifier.weight(1f),
+            )
+          }
+          if (idx != rules.lastIndex) {
+            HorizontalDivider(
+              thickness = 0.8.dp,
+              color = NeonCardBorder.copy(alpha = 0.24f),
+              modifier = Modifier.padding(horizontal = 14.dp),
+            )
+          }
         }
       }
     }

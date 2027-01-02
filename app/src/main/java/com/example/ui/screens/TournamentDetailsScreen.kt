@@ -74,36 +74,45 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
+import com.example.ui.components.NeonGlowCard
 import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
+import com.example.ui.components.neonCrystalBorderBrush
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
+import com.example.ui.theme.CoralCredential
 import com.example.ui.theme.DangerText
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.GoldPodium
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
+import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.NeonSurface
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import com.example.ui.viewmodel.MatchesUiState
 import com.example.ui.viewmodel.computeRemainingBalanceAfterJoin
 import com.example.ui.viewmodel.hasSufficientBalanceForJoin
 import java.util.Locale
 
-private val DETAILS_BG = Color(0xFF04070C)
+private val DETAILS_BG = PureBlack
 private val RULE_LEADING_INDEX_REGEX = Regex("""^\d+[\.\)\:\-]\s*""")
 
 fun buildStructuredTournamentRules(
@@ -412,34 +421,47 @@ fun TournamentDetailsFullScreenDialog(
           }
 
           val statusBorder = when (statusLower) {
-            "live", "ongoing", "active" -> ElectricCyanNeon.copy(alpha = 0.85f)
+            "live", "ongoing", "active" -> VerifiedBlue.copy(alpha = 0.85f)
             "completed", "finished", "archived" -> TextMuted.copy(alpha = 0.55f)
             "cancelled" -> AmberWarm.copy(alpha = 0.65f)
-            else -> ElectricCyanNeon.copy(alpha = 0.6f)
+            else -> ActionBlueEnd.copy(alpha = 0.85f)
           }
           val statusColor = when (statusLower) {
-            "live", "ongoing", "active" -> ElectricCyanBright
+            "live", "ongoing", "active" -> ElectricCyanNeon
             "completed", "finished", "archived" -> TextMuted
             "cancelled" -> AmberWarm
-            else -> Color.White
+            else -> TextPrimary
           }
+          val isUpcomingBadge = statusLower !in setOf("live", "ongoing", "active", "completed", "finished", "archived", "cancelled")
           Surface(
             shape = RoundedCornerShape(8.dp),
-            color = NeonCard,
+            color = if (isUpcomingBadge) Color.Transparent else NeonCard,
             border = BorderStroke(1.dp, statusBorder),
             modifier = Modifier.padding(end = 8.dp),
           ) {
-            Text(
-              text = statusUpper,
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp,
-              ),
-              color = statusColor,
-              maxLines = 1,
-              softWrap = false,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            )
+            Box(
+              modifier = Modifier
+                .then(
+                  if (isUpcomingBadge) {
+                    Modifier.background(Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd)))
+                  } else {
+                    Modifier
+                  }
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+              Text(
+                text = statusUpper,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 10.5.sp,
+                  letterSpacing = 0.4.sp,
+                ),
+                color = statusColor,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
         }
 
@@ -456,15 +478,16 @@ fun TournamentDetailsFullScreenDialog(
             Surface(
               shape = RoundedCornerShape(14.dp),
               color = NeonCard,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.6f)),
+              border = BorderStroke(1.2.dp, neonCrystalBorderBrush(cyanAlpha = 0.88f, purpleAlpha = 0.78f)),
               modifier = Modifier
                 .fillMaxWidth()
                 .height(156.dp)
                 .neonOuterGlow(
-                  glowColor = ElectricCyanNeon.copy(alpha = 0.24f),
+                  glowColor = ElectricCyanNeon.copy(alpha = 0.28f),
                   cornerRadius = 14.dp,
-                  spread = 3.dp,
+                  spread = 2.5.dp,
                   layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
                 ),
             ) {
               AsyncImage(
@@ -519,14 +542,15 @@ fun TournamentDetailsFullScreenDialog(
             Surface(
               shape = RoundedCornerShape(14.dp),
               color = NeonCard,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.62f)),
+              border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.82f, purpleAlpha = 0.70f)),
               modifier = Modifier
                 .fillMaxWidth()
                 .neonOuterGlow(
-                  glowColor = ElectricCyanNeon.copy(alpha = 0.22f),
+                  glowColor = NeonCardOuterGlow,
                   cornerRadius = 14.dp,
-                  spread = 3.dp,
+                  spread = 2.5.dp,
                   layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
                 )
                 .testTag("details_credentials_card"),
             ) {
@@ -548,37 +572,38 @@ fun TournamentDetailsFullScreenDialog(
                     Icon(
                       imageVector = Icons.Filled.Key,
                       contentDescription = "Tournament Credentials",
-                      tint = Color(0xFFF87171),
+                      tint = CoralCredential,
                       modifier = Modifier.size(17.dp),
                     )
                     Text(
                       text = "Tournament Credentials",
                       style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                      color = Color.White,
+                      color = CoralCredential,
                     )
                   }
 
                   if (userEntry != null) {
                     Surface(
                       shape = RoundedCornerShape(8.dp),
-                      color = Color(0xFF061B2B),
-                      border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.85f)),
+                      color = VerifiedBlueContainer,
+                      border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.9f, purpleAlpha = 0.7f)),
                       modifier = Modifier
                         .neonOuterGlow(
-                          glowColor = ElectricCyanNeon.copy(alpha = 0.28f),
+                          glowColor = VerifiedBlueGlow,
                           cornerRadius = 8.dp,
-                          spread = 2.dp,
+                          spread = 2.5.dp,
                           layers = 2,
+                          secondaryGlowColor = NeonPurpleGlow,
                         )
                         .testTag("details_credentials_slot_badge"),
                     ) {
                       Text(
                         text = "SLOT #${userEntry.slot_number ?: 1}",
                         style = MaterialTheme.typography.labelSmall.copy(
-                          fontWeight = FontWeight.ExtraBold,
+                          fontWeight = FontWeight.Bold,
                           fontSize = 11.sp,
                         ),
-                        color = ElectricCyanBright,
+                        color = ElectricCyanNeon,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -784,37 +809,69 @@ fun TournamentDetailsFullScreenDialog(
                 ScreenRecordingNoticeBox()
               }
               item {
-                Row(
+                NeonGlowCard(
+                  cornerRadius = 16.dp,
+                  containerColor = NeonCard,
+                  borderBrush = neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.72f),
+                  secondaryGlowColor = NeonPurpleGlow,
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
+                    .testTag("details_rules_card"),
                 ) {
-                  Text(
-                    text = "MATCH RULES & REGULATIONS",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                      fontWeight = FontWeight.ExtraBold,
-                      letterSpacing = 0.4.sp,
-                    ),
-                    color = Color.White,
-                  )
-                  Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = DeepNeonBlueFill,
-                    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
-                  ) {
-                    Text(
-                      text = "${rules.size} Rules",
-                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                      color = ElectricCyanBright,
-                      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                  Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = "MATCH RULES & REGULATIONS",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                          fontWeight = FontWeight.Bold,
+                          letterSpacing = 0.5.sp,
+                        ),
+                        color = ElectricSkyCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                          .weight(1f)
+                          .padding(end = 8.dp),
+                      )
+                      Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = DeepNeonBlueFill,
+                        border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
+                      ) {
+                        Text(
+                          text = "${rules.size} Rules",
+                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                          color = ElectricSkyCyan,
+                          maxLines = 1,
+                          softWrap = false,
+                          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                      }
+                    }
+
+                    HorizontalDivider(
+                      thickness = 1.dp,
+                      color = NeonCardBorder.copy(alpha = 0.35f),
                     )
+
+                    rules.forEachIndexed { idx, ruleText ->
+                      NumberedRuleRow(index = idx, ruleText = ruleText)
+                      if (idx != rules.lastIndex) {
+                        HorizontalDivider(
+                          thickness = 0.8.dp,
+                          color = NeonCardBorder.copy(alpha = 0.24f),
+                          modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                      }
+                    }
                   }
                 }
-              }
-              itemsIndexed(rules) { idx, ruleText ->
-                NumberedRuleCard(index = idx, ruleText = ruleText)
               }
             }
           }
@@ -852,13 +909,13 @@ fun TournamentDetailsFullScreenDialog(
                 else -> "Join - ${formatCurrency(tournament.entry_fee)}"
               }
               val ctaBrush = when {
-                isEnrolled -> Brush.horizontalGradient(listOf(Color(0xFF041422), Color(0xFF06283D)))
-                canJoin -> Brush.horizontalGradient(listOf(Color(0xFF67E8F9), ElectricCyanNeon, Color(0xFF0EA5E9)))
+                isEnrolled -> Brush.horizontalGradient(listOf(VerifiedBlueContainer, DeepNeonBlueFill))
+                canJoin -> Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd))
                 else -> Brush.horizontalGradient(listOf(Color(0xFF1F2937), Color(0xFF111827)))
               }
               val ctaTextColor = when {
-                isEnrolled -> ElectricCyanBright
-                canJoin -> PureBlack
+                isEnrolled -> ElectricCyanNeon
+                canJoin -> TextPrimary
                 else -> TextSecondary
               }
 
@@ -869,17 +926,19 @@ fun TournamentDetailsFullScreenDialog(
                   .then(
                     if (canJoin) {
                       Modifier.neonOuterGlow(
-                        glowColor = ElectricCyanNeon.copy(alpha = 0.36f),
+                        glowColor = ActionBlueStart.copy(alpha = 0.30f),
                         cornerRadius = 12.dp,
-                        spread = 4.dp,
+                        spread = 2.5.dp,
                         layers = 2,
+                        secondaryGlowColor = NeonPurpleGlow,
                       )
                     } else if (isEnrolled) {
                       Modifier.neonOuterGlow(
-                        glowColor = ElectricCyanNeon.copy(alpha = 0.28f),
+                        glowColor = VerifiedBlueGlow,
                         cornerRadius = 12.dp,
-                        spread = 3.dp,
+                        spread = 2.5.dp,
                         layers = 2,
+                        secondaryGlowColor = NeonPurpleGlow,
                       )
                     } else {
                       Modifier
@@ -891,7 +950,7 @@ fun TournamentDetailsFullScreenDialog(
                     if (isEnrolled) {
                       Modifier.border(
                         width = 1.dp,
-                        color = ElectricCyanNeon.copy(alpha = 0.82f),
+                        color = VerifiedBlue.copy(alpha = 0.9f),
                         shape = RoundedCornerShape(12.dp),
                       )
                     } else if (canJoin) {
@@ -912,15 +971,15 @@ fun TournamentDetailsFullScreenDialog(
                     Icon(
                       imageVector = Icons.Filled.CheckCircle,
                       contentDescription = null,
-                      tint = ElectricCyanBright,
+                      tint = VerifiedBlue,
                       modifier = Modifier.size(18.dp),
                     )
                   }
                   Text(
                     text = ctaLabel,
                     style = MaterialTheme.typography.titleSmall.copy(
-                      fontWeight = FontWeight.ExtraBold,
-                      letterSpacing = 0.4.sp,
+                      fontWeight = FontWeight.Bold,
+                      letterSpacing = 0.5.sp,
                     ),
                     color = ctaTextColor,
                     maxLines = 1,
@@ -970,8 +1029,8 @@ fun ConfirmMatchEntryBottomSheet(
   ModalBottomSheet(
     onDismissRequest = { if (!isJoining) onDismiss() },
     sheetState = sheetState,
-    containerColor = Color(0xFF060B12),
-    contentColor = Color.White,
+    containerColor = NeonSurface,
+    contentColor = TextPrimary,
     dragHandle = null,
   ) {
     Column(
@@ -1048,9 +1107,9 @@ fun ConfirmMatchEntryBottomSheet(
       }
 
       val btnGradient = if (isJoining) {
-        Brush.horizontalGradient(listOf(DeepNeonBlueFill, Color(0xFF0E7490)))
+        Brush.horizontalGradient(listOf(DeepNeonBlueFill, ActionBlueStart.copy(alpha = 0.5f)))
       } else {
-        Brush.horizontalGradient(listOf(Color(0xFF67E8F9), ElectricCyanNeon, Color(0xFF0EA5E9)))
+        Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd))
       }
 
       Box(
@@ -1058,10 +1117,11 @@ fun ConfirmMatchEntryBottomSheet(
           .fillMaxWidth()
           .heightIn(min = 50.dp)
           .neonOuterGlow(
-            glowColor = ElectricCyanNeon.copy(alpha = 0.36f),
+            glowColor = ActionBlueStart.copy(alpha = 0.30f),
             cornerRadius = 12.dp,
-            spread = 4.dp,
+            spread = 2.5.dp,
             layers = 2,
+            secondaryGlowColor = NeonPurpleGlow,
           )
           .clip(RoundedCornerShape(12.dp))
           .background(btnGradient)
@@ -1078,22 +1138,22 @@ fun ConfirmMatchEntryBottomSheet(
             CircularProgressIndicator(
               modifier = Modifier.size(18.dp),
               strokeWidth = 2.2.dp,
-              color = Color.White,
+              color = TextPrimary,
             )
             Text(
               text = "JOINING...",
-              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-              color = Color.White,
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = TextPrimary,
             )
           }
         } else {
           Text(
             text = if (entryFee <= 0.0) "CONFIRM & JOIN (FREE)" else "CONFIRM & JOIN (${formatCurrency(entryFee)})",
             style = MaterialTheme.typography.titleSmall.copy(
-              fontWeight = FontWeight.ExtraBold,
+              fontWeight = FontWeight.Bold,
               letterSpacing = 0.4.sp,
             ),
-            color = PureBlack,
+            color = TextPrimary,
             maxLines = 1,
           )
         }
@@ -1166,8 +1226,8 @@ private fun CredentialFieldRow(
     ) {
       Text(
         text = label,
-        style = MaterialTheme.typography.bodySmall,
-        color = TextMuted,
+        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+        color = CoralCredential,
       )
       Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1208,7 +1268,7 @@ private fun DetailsMetaTile(
   Surface(
     shape = RoundedCornerShape(12.dp),
     color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.42f)),
+    border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.65f, purpleAlpha = 0.55f)),
     modifier = modifier,
   ) {
     Column(
@@ -1248,33 +1308,47 @@ private fun DetailsSubTabBar(
 ) {
   val playersLabel = if (playersCount == null) "Players (•)" else "Players ($playersCount)"
   val tabs = listOf(
-    Icons.Filled.EmojiEvents to "Prize Pool",
-    Icons.Filled.Group to playersLabel,
-    Icons.Filled.Shield to "Rules",
+    Triple(Icons.Filled.EmojiEvents, "Prize Pool", 1.06f),
+    Triple(Icons.Filled.Group, playersLabel, 1.24f),
+    Triple(Icons.Filled.Shield, "Rules", 0.78f),
   )
   Row(
     modifier = Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    tabs.forEachIndexed { index, (icon, title) ->
+    tabs.forEachIndexed { index, (icon, title, tabWeight) ->
       val selected = selectedTab == index
       Surface(
         onClick = { onSelectTab(index) },
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) Color(0xFF061B2B) else NeonCard,
-        border = BorderStroke(
-          width = if (selected) 1.3.dp else 1.dp,
-          color = if (selected) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.42f),
-        ),
+        color = if (selected) DeepNeonBlueFill else NeonCard,
+        border = if (selected) {
+          BorderStroke(1.2.dp, neonCrystalBorderBrush(cyanAlpha = 0.92f, purpleAlpha = 0.78f))
+        } else {
+          BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.42f))
+        },
         modifier = Modifier
-          .weight(1f)
+          .weight(tabWeight)
           .heightIn(min = 48.dp)
+          .then(
+            if (selected) {
+              Modifier.neonOuterGlow(
+                glowColor = ElectricCyanNeon.copy(alpha = 0.22f),
+                cornerRadius = 10.dp,
+                spread = 2.dp,
+                layers = 1,
+                secondaryGlowColor = NeonPurpleGlow,
+              )
+            } else {
+              Modifier
+            }
+          )
           .testTag("details_subtab_$index"),
       ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
@@ -1282,17 +1356,19 @@ private fun DetailsSubTabBar(
             imageVector = icon,
             contentDescription = null,
             tint = if (selected) ElectricCyanBright else TextSecondary,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(14.dp),
           )
-          Spacer(modifier = Modifier.width(5.dp))
+          Spacer(modifier = Modifier.width(4.dp))
           Text(
             text = title,
             style = MaterialTheme.typography.labelMedium.copy(
               fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+              fontSize = 11.5.sp,
             ),
-            color = if (selected) Color.White else TextSecondary,
+            color = if (selected) TextPrimary else TextSecondary,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
           )
         }
       }
@@ -1314,14 +1390,15 @@ private fun PrizeDistributionCard(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.55f)),
+    border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.68f)),
     modifier = Modifier
       .fillMaxWidth()
       .neonOuterGlow(
-        glowColor = ElectricCyanNeon.copy(alpha = 0.2f),
+        glowColor = NeonCardOuterGlow,
         cornerRadius = 14.dp,
         spread = 2.5.dp,
         layers = 2,
+        secondaryGlowColor = NeonPurpleGlow,
       )
       .testTag("details_prize_distribution_card"),
   ) {
@@ -1339,24 +1416,24 @@ private fun PrizeDistributionCard(
         Column(
           modifier = Modifier
             .weight(1f)
-            .padding(end = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(end = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           Text(
             text = "Prize Distribution",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
+            color = TextPrimary,
           )
           Text(
             text = "Total Pool ${formatCurrency(tournament.prize_pool)} • $prizeLabel • $formatBadge",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = GoldPodium,
           )
         }
         Surface(
           shape = RoundedCornerShape(8.dp),
           color = DeepNeonBlueFill,
-          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.55f)),
         ) {
           Text(
             text = entryBadgeText,
@@ -1371,8 +1448,8 @@ private fun PrizeDistributionCard(
 
       Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color(0xFF1A1409),
-        border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.7f)),
+        color = AmberContainer,
+        border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.72f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Row(
@@ -1382,14 +1459,25 @@ private fun PrizeDistributionCard(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text(
-            text = "#1",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-            color = GoldPodium,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.EmojiEvents,
+              contentDescription = "First Prize",
+              tint = GoldPodium,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "#1",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = GoldPodium,
+            )
+          }
           Text(
             text = formatCurrency(tournament.prize_pool),
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = AmberAccent,
           )
         }
@@ -1417,10 +1505,11 @@ private fun PlayerRosterRowCard(
       .then(
         if (isCurrentUser) {
           Modifier.neonOuterGlow(
-            glowColor = ElectricCyanNeon.copy(alpha = 0.26f),
+            glowColor = ElectricCyanNeon.copy(alpha = 0.24f),
             cornerRadius = 12.dp,
             spread = 2.5.dp,
             layers = 2,
+            secondaryGlowColor = NeonPurpleGlow,
           )
         } else {
           Modifier
@@ -1553,43 +1642,45 @@ private fun ScreenRecordingNoticeBox() {
 }
 
 @Composable
-private fun NumberedRuleCard(
+private fun NumberedRuleRow(
   index: Int,
   ruleText: String,
 ) {
-  Surface(
-    shape = RoundedCornerShape(12.dp),
-    color = NeonCard,
-    border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.35f)),
-    modifier = Modifier.fillMaxWidth(),
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 14.dp, vertical = 11.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Surface(
+      shape = RoundedCornerShape(7.dp),
+      color = NeonInputFill,
+      border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.75f, purpleAlpha = 0.65f)),
+      modifier = Modifier.size(28.dp),
     ) {
-      Surface(
-        shape = RoundedCornerShape(7.dp),
-        color = DeepNeonBlueFill,
-        border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.6f)),
-        modifier = Modifier.size(28.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Text(
-            text = index.toString(),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-            color = ElectricCyanBright,
-          )
-        }
+      Box(contentAlignment = Alignment.Center) {
+        Text(
+          text = index.toString(),
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+          color = ElectricSkyCyan,
+        )
       }
-      Text(
-        text = ruleText,
-        style = MaterialTheme.typography.bodySmall,
-        color = TextPrimary,
-        modifier = Modifier.weight(1f),
-      )
     }
+    Box(
+      modifier = Modifier
+        .width(1.dp)
+        .height(20.dp)
+        .background(NeonCardBorder.copy(alpha = 0.28f)),
+    )
+    Text(
+      text = ruleText,
+      style = MaterialTheme.typography.bodySmall.copy(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+      ),
+      color = TextPrimary,
+      modifier = Modifier.weight(1f),
+    )
   }
 }

@@ -91,14 +91,14 @@ import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricSkyGlow
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
 import com.example.ui.viewmodel.AuthUiState
 
 @Composable
@@ -214,7 +214,7 @@ fun AuthScreen(
       ) {
         Surface(
           shape = RoundedCornerShape(24.dp),
-          color = Color(0xFF060E19),
+          color = NeonCard,
           border = BorderStroke(
             width = 1.dp,
             color = ElectricCyan.copy(alpha = 0.55f),
@@ -426,14 +426,14 @@ fun AuthScreen(
           AnimatedVisibility(visible = authState.infoMessage != null) {
             Surface(
               shape = RoundedCornerShape(12.dp),
-              color = EmeraldContainer,
-              border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.65f)),
+              color = VerifiedBlueContainer,
+              border = BorderStroke(1.dp, VerifiedBlue.copy(alpha = 0.8f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
                 text = authState.infoMessage.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
-                color = EmeraldVerified,
+                color = VerifiedBlue,
                 modifier = Modifier.padding(12.dp),
               )
             }
@@ -672,11 +672,11 @@ fun AuthScreen(
                   shape = RoundedCornerShape(14.dp),
                   border = BorderStroke(
                     1.2.dp,
-                    if (appliedReferralCode != null) EmeraldVerified else NeonCardBorder,
+                    if (appliedReferralCode != null) VerifiedBlue else NeonCardBorder,
                   ),
                   colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (appliedReferralCode != null) EmeraldContainer else DeepNeonBlueFill,
-                    contentColor = if (appliedReferralCode != null) EmeraldVerified else ElectricCyanBright,
+                    containerColor = if (appliedReferralCode != null) VerifiedBlueContainer else DeepNeonBlueFill,
+                    contentColor = if (appliedReferralCode != null) VerifiedBlue else ElectricCyanBright,
                   ),
                   contentPadding = PaddingValues(horizontal = 16.dp),
                   modifier = Modifier
@@ -702,7 +702,7 @@ fun AuthScreen(
                 Text(
                   text = referralFeedback.orEmpty(),
                   style = MaterialTheme.typography.bodySmall,
-                  color = if (appliedReferralCode != null) EmeraldVerified else AmberWarm,
+                  color = if (appliedReferralCode != null) VerifiedBlue else AmberWarm,
                   modifier = Modifier.padding(start = 4.dp),
                 )
               }

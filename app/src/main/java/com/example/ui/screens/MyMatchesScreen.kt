@@ -77,24 +77,31 @@ import com.example.ui.components.NeonPrimaryCtaButton
 import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
+import com.example.ui.components.neonCrystalBorderBrush
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
 import com.example.ui.components.parseIsoToEpochMillis
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueContainer
+import com.example.ui.theme.VerifiedBlueGlow
 import com.example.ui.viewmodel.MatchesUiState
 import java.util.Locale
 
@@ -207,7 +214,7 @@ fun MyMatchesScreen(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color(0xFF04070C)),
+      .background(PureBlack),
     contentAlignment = Alignment.TopCenter,
   ) {
     LazyColumn(
@@ -218,45 +225,54 @@ fun MyMatchesScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      // Top Header: [Ticket] MY TOURNAMENTS + subtitle .... [Bell]
+      // Top Header: Boxed icon + MY TOURNAMENTS + Bell
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.Top,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Column(
+          Row(
             modifier = Modifier
               .weight(1f)
               .padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.ConfirmationNumber,
-                contentDescription = null,
-                tint = ElectricCyanBright,
-                modifier = Modifier.size(22.dp),
-              )
-              Text(
-                text = "MY TOURNAMENTS",
-                style = MaterialTheme.typography.titleLarge.copy(
-                  fontWeight = FontWeight.ExtraBold,
-                  letterSpacing = 0.6.sp,
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = NeonCard,
+              border = BorderStroke(
+                1.1.dp,
+                neonCrystalBorderBrush(cyanAlpha = 0.86f, purpleAlpha = 0.72f),
+              ),
+              modifier = Modifier
+                .size(40.dp)
+                .neonOuterGlow(
+                  glowColor = NeonCardOuterGlow,
+                  cornerRadius = 12.dp,
+                  spread = 2.5.dp,
+                  layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
                 ),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  painter = painterResource(R.drawable.ic_nav_swords),
+                  contentDescription = null,
+                  tint = ElectricSkyCyan,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
             Text(
-              text = "Upcoming tickets, Live Custom Room IDs, and Match History.",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-              maxLines = 2,
+              text = "MY TOURNAMENTS",
+              style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+              ),
+              color = TextPrimary,
+              maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           }
@@ -269,22 +285,26 @@ fun MyMatchesScreen(
           ) {
             Surface(
               shape = RoundedCornerShape(12.dp),
-              color = DeepNeonBlueFill,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.72f)),
+              color = NeonCard,
+              border = BorderStroke(
+                1.1.dp,
+                neonCrystalBorderBrush(cyanAlpha = 0.86f, purpleAlpha = 0.72f),
+              ),
               modifier = Modifier
                 .size(40.dp)
                 .neonOuterGlow(
                   glowColor = NeonCardOuterGlow,
                   cornerRadius = 12.dp,
-                  spread = 3.dp,
+                  spread = 2.5.dp,
                   layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
                 ),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
                   imageVector = Icons.Filled.Notifications,
                   contentDescription = "Arena Notices",
-                  tint = ElectricCyanBright,
+                  tint = ElectricSkyCyan,
                   modifier = Modifier.size(19.dp),
                 )
               }
@@ -336,18 +356,23 @@ fun MyMatchesScreen(
 
             Surface(
               shape = RoundedCornerShape(8.dp),
-              color = DeepNeonBlueFill,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.6f)),
+              color = Color.Transparent,
+              border = BorderStroke(1.dp, ActionBlueEnd.copy(alpha = 0.85f)),
               modifier = Modifier.testTag("my_matches_section_count_pill"),
             ) {
-              Text(
-                text = sectionCountLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = ElectricCyanBright,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-              )
+              Box(
+                modifier = Modifier
+                  .background(Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd)))
+                  .padding(horizontal = 10.dp, vertical = 4.dp),
+              ) {
+                Text(
+                  text = sectionCountLabel,
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = TextPrimary,
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
             }
           }
         }
@@ -435,11 +460,12 @@ private fun MyMatchesStatusTabBar(
       Surface(
         onClick = { onSelectTab(tab) },
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) Color(0xFF061B2B) else Color(0xFF070C14),
-        border = BorderStroke(
-          width = if (selected) 1.3.dp else 1.dp,
-          color = if (selected) ElectricCyanNeon else NeonCardBorder.copy(alpha = 0.35f),
-        ),
+        color = if (selected) DeepNeonBlueFill else NeonCard,
+        border = if (selected) {
+          BorderStroke(1.3.dp, neonCrystalBorderBrush(cyanAlpha = 0.92f, purpleAlpha = 0.78f))
+        } else {
+          BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.45f))
+        },
         modifier = Modifier
           .weight(weight)
           .heightIn(min = 48.dp)
@@ -448,8 +474,9 @@ private fun MyMatchesStatusTabBar(
               Modifier.neonOuterGlow(
                 glowColor = NeonCardOuterGlow,
                 cornerRadius = 10.dp,
-                spread = 2.5.dp,
+                spread = 2.dp,
                 layers = 2,
+                secondaryGlowColor = NeonPurpleGlow,
               )
             } else {
               Modifier
@@ -604,9 +631,7 @@ private fun CompletedMatchHistoryCard(
     onClick = onOpenDetail,
     enabled = tournament != null,
     cornerRadius = 16.dp,
-    borderColor = ElectricCyanNeon.copy(alpha = 0.6f),
     borderWidth = 1.dp,
-    outerGlowColor = NeonCardOuterGlow,
     modifier = Modifier
       .fillMaxWidth()
       .testTag("my_match_card_${entry.id}"),
@@ -628,7 +653,7 @@ private fun CompletedMatchHistoryCard(
             .width(92.dp)
             .height(66.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF060C16)),
+            .background(NeonInputFill),
         ) {
           AsyncImage(
             model = bannerModel,
@@ -651,7 +676,7 @@ private fun CompletedMatchHistoryCard(
           ) {
             Surface(
               shape = RoundedCornerShape(6.dp),
-              color = Color(0xFF0A1422),
+              color = NeonInputFill,
               border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.5f)),
             ) {
               Text(
@@ -670,7 +695,7 @@ private fun CompletedMatchHistoryCard(
 
             Surface(
               shape = RoundedCornerShape(6.dp),
-              color = if (hasRank) DeepNeonBlueFill else Color(0xFF0A1422),
+              color = if (hasRank) DeepNeonBlueFill else NeonInputFill,
               border = BorderStroke(
                 width = 1.dp,
                 color = if (hasRank) ElectricCyanNeon.copy(alpha = 0.8f) else NeonCardBorder.copy(alpha = 0.55f),
@@ -695,10 +720,10 @@ private fun CompletedMatchHistoryCard(
           Text(
             text = matchTitle,
             style = MaterialTheme.typography.titleMedium.copy(
-              fontWeight = FontWeight.ExtraBold,
+              fontWeight = FontWeight.Bold,
               fontSize = 16.sp,
             ),
-            color = Color.White,
+            color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -723,9 +748,17 @@ private fun CompletedMatchHistoryCard(
       ) {
         Surface(
           shape = RoundedCornerShape(8.dp),
-          color = Color(0xFF061626),
-          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.42f)),
-          modifier = Modifier.testTag("my_match_slot_badge_${entry.id}"),
+          color = VerifiedBlueContainer,
+          border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.85f, purpleAlpha = 0.7f)),
+          modifier = Modifier
+            .neonOuterGlow(
+              glowColor = VerifiedBlueGlow,
+              cornerRadius = 8.dp,
+              spread = 2.5.dp,
+              layers = 2,
+              secondaryGlowColor = NeonPurpleGlow,
+            )
+            .testTag("my_match_slot_badge_${entry.id}"),
         ) {
           Text(
             text = "Slot #${entry.slot_number ?: "-"}",
@@ -733,7 +766,7 @@ private fun CompletedMatchHistoryCard(
               fontWeight = FontWeight.Bold,
               fontSize = 11.sp,
             ),
-            color = ElectricCyanBright,
+            color = ElectricCyanNeon,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -742,7 +775,7 @@ private fun CompletedMatchHistoryCard(
 
         Surface(
           shape = RoundedCornerShape(8.dp),
-          color = Color(0xFF0A111D),
+          color = NeonInputFill,
           border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.48f)),
         ) {
           Text(
@@ -795,7 +828,7 @@ private fun CompletedMatchHistoryCard(
           hasRank -> {
             Surface(
               shape = RoundedCornerShape(8.dp),
-              color = Color(0xFF0D1420),
+              color = NeonInputFill,
               border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.48f)),
             ) {
               Text(
@@ -851,7 +884,7 @@ private fun CompletedMatchHistoryCard(
         onClick = onOpenDetail,
         enabled = tournament != null,
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF06101B),
+        color = NeonInputFill,
         border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.38f)),
         modifier = Modifier
           .fillMaxWidth()
@@ -969,15 +1002,13 @@ private fun MyMatchEntryCard(
     onClick = onOpenDetail,
     enabled = tournament != null,
     cornerRadius = 16.dp,
-    borderColor = ElectricCyanNeon.copy(alpha = 0.68f),
     borderWidth = 1.dp,
-    outerGlowColor = NeonCardOuterGlow,
     modifier = Modifier
       .fillMaxWidth()
       .testTag("my_match_card_${entry.id}"),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-      // 1. Top Banner Artwork with Survive Time Emblem, SLOT #N green pill, and overlaid Title + Map/Time
+      // 1. Top Banner Artwork with Survive Time Emblem, SLOT #N pill, and overlaid Title + Map/Time
       Box(
         modifier = Modifier
           .fillMaxWidth()
@@ -1008,29 +1039,31 @@ private fun MyMatchEntryCard(
             )
         )
 
-        // Top-right electric cyan SLOT #n badge
+        // Top-right Neon Electric Blue SLOT #n badge
         Surface(
           shape = RoundedCornerShape(999.dp),
-          color = Color(0xFF061B2B),
-          border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.85f)),
+          color = VerifiedBlueContainer,
+          border = BorderStroke(1.dp, neonCrystalBorderBrush(cyanAlpha = 0.92f, purpleAlpha = 0.65f)),
           modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(12.dp)
             .neonOuterGlow(
-              glowColor = ElectricCyanNeon.copy(alpha = 0.32f),
+              glowColor = VerifiedBlueGlow,
               cornerRadius = 999.dp,
               spread = 2.5.dp,
               layers = 2,
+              secondaryGlowColor = NeonPurpleGlow,
             )
             .testTag("my_match_slot_badge_${entry.id}"),
         ) {
           Text(
             text = "SLOT #${entry.slot_number ?: "-"}",
-            style = MaterialTheme.typography.labelSmall.copy(
-              fontWeight = FontWeight.ExtraBold,
-              fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.5.sp,
+              letterSpacing = 0.4.sp,
             ),
-            color = ElectricCyanBright,
+            color = ElectricCyanNeon,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
@@ -1240,10 +1273,10 @@ private fun RoomCredentialTile(
 ) {
   Surface(
     shape = RoundedCornerShape(10.dp),
-    color = Color(0xFF040911),
+    color = NeonInputFill,
     border = BorderStroke(
       width = 1.dp,
-      color = if (isAvailable) ElectricCyanNeon.copy(alpha = 0.48f) else NeonCardBorder.copy(alpha = 0.38f),
+      color = if (isAvailable) ElectricCyanNeon.copy(alpha = 0.45f) else NeonCardBorder.copy(alpha = 0.38f),
     ),
     modifier = modifier
       .heightIn(min = 54.dp)

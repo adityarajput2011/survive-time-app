@@ -46,14 +46,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.DangerBg
 import com.example.ui.theme.DangerBorder
 import com.example.ui.theme.DangerGlow
-import com.example.ui.theme.ElectricBlueCta
 import com.example.ui.theme.ElectricCyanBright
+import com.example.ui.theme.ElectricCyanNeon
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
@@ -61,18 +65,38 @@ import com.example.ui.theme.NeonCtaGlow
 import com.example.ui.theme.NeonInputFill
 import com.example.ui.theme.NeonInputFocusBorder
 import com.example.ui.theme.NeonInputFocusGlow
+import com.example.ui.theme.NeonPurple
+import com.example.ui.theme.NeonPurpleBright
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Renders a tight, thin outer neon edge glow (`0 0 8px` / `0 0 10px` equivalent)
- * without wide cloudy halos.
+ * Crisp dual-tone crystal neon border brush pairing Electric Cyan (#00E5FF / #18C8FF)
+ * with Crystal Neon Purple/Violet (#A855F7 / #C084FC).
+ */
+fun neonCrystalBorderBrush(
+  cyanAlpha: Float = 0.85f,
+  purpleAlpha: Float = 0.72f,
+): Brush = Brush.linearGradient(
+  colors = listOf(
+    ElectricCyanNeon.copy(alpha = cyanAlpha.coerceIn(0f, 1f)),
+    ElectricSkyCyan.copy(alpha = (cyanAlpha * 0.78f).coerceIn(0f, 1f)),
+    NeonPurple.copy(alpha = purpleAlpha.coerceIn(0f, 1f)),
+    NeonPurpleBright.copy(alpha = (purpleAlpha * 0.86f).coerceIn(0f, 1f)),
+  ),
+)
+
+/**
+ * Renders a razor-sharp stroke-based outer neon edge bloom without muddy/blurry filled washes.
+ * Optionally pairs a secondary accent color (e.g. crystal purple) for dual-tone edge glow.
  */
 fun Modifier.neonOuterGlow(
   glowColor: Color,
   cornerRadius: Dp = 18.dp,
-  spread: Dp = 4.dp,
-  layers: Int = 3,
+  spread: Dp = 2.5.dp,
+  layers: Int = 2,
+  secondaryGlowColor: Color? = null,
 ): Modifier {
   if (glowColor.alpha <= 0.001f || spread <= 0.dp) return this
   return drawBehind {
@@ -81,24 +105,45 @@ fun Modifier.neonOuterGlow(
     val steps = layers.coerceAtLeast(1)
     for (i in steps downTo 1) {
       val fraction = i.toFloat() / steps.toFloat()
-      val expand = spreadPx * fraction
-      val layerAlpha = glowColor.alpha * (1f - fraction * 0.65f) * 0.45f
-      drawRoundRect(
-        color = glowColor.copy(alpha = layerAlpha.coerceIn(0f, 1f)),
-        topLeft = Offset(-expand, -expand),
-        size = Size(size.width + expand * 2f, size.height + expand * 2f),
-        cornerRadius = CornerRadius(baseCornerPx + expand, baseCornerPx + expand),
-      )
+      val offset = (spreadPx * fraction) * 0.65f
+      val strokeWidthPx = (spreadPx * 0.85f) / steps.toFloat() + offset * 0.45f
+      val layerAlpha = glowColor.alpha * (1f - (fraction - 1f / steps) * 0.55f) * 0.62f
+      val primaryColor = glowColor.copy(alpha = layerAlpha.coerceIn(0f, 1f))
+      if (secondaryGlowColor != null && secondaryGlowColor.alpha > 0.001f) {
+        val secondaryAlpha = secondaryGlowColor.alpha * (1f - (fraction - 1f / steps) * 0.55f) * 0.62f
+        val brush = Brush.linearGradient(
+          colors = listOf(
+            primaryColor,
+            secondaryGlowColor.copy(alpha = secondaryAlpha.coerceIn(0f, 1f)),
+          ),
+          start = Offset.Zero,
+          end = Offset(size.width, size.height),
+        )
+        drawRoundRect(
+          brush = brush,
+          topLeft = Offset(-offset, -offset),
+          size = Size(size.width + offset * 2f, size.height + offset * 2f),
+          cornerRadius = CornerRadius(baseCornerPx + offset, baseCornerPx + offset),
+          style = Stroke(width = strokeWidthPx),
+        )
+      } else {
+        drawRoundRect(
+          color = primaryColor,
+          topLeft = Offset(-offset, -offset),
+          size = Size(size.width + offset * 2f, size.height + offset * 2f),
+          cornerRadius = CornerRadius(baseCornerPx + offset, baseCornerPx + offset),
+          style = Stroke(width = strokeWidthPx),
+        )
+      }
     }
   }
 }
 
 /**
- * Sharp thin neon card container:
- * - Surface: #050d18
- * - Border: 1.dp rgba(45, 195, 255, 0.35)
- * - Very subtle tight outer glow: 0 0 8px rgba(14, 165, 233, 0.14)
- * - No thick inset blur
+ * Razor-sharp dual-tone crystal neon card container:
+ * - Surface: #071925 on #030B11
+ * - Border: crisp 1.dp cyan (#00E5FF / #18C8FF) -> crystal purple (#A855F7 / #C084FC)
+ * - Tight stroke outer bloom without blurry blue wash
  */
 @Composable
 fun NeonGlowCard(
@@ -106,19 +151,30 @@ fun NeonGlowCard(
   cornerRadius: Dp = 18.dp,
   containerColor: Color = NeonCard,
   borderColor: Color = NeonCardBorder,
+  borderBrush: Brush? = null,
   borderWidth: Dp = 1.dp,
   outerGlowColor: Color = NeonCardOuterGlow,
+  secondaryGlowColor: Color? = if (borderColor == NeonCardBorder) NeonPurpleGlow else null,
   @Suppress("UNUSED_PARAMETER") innerGlowColor: Color = Color.Transparent,
   onClick: (() -> Unit)? = null,
   enabled: Boolean = true,
   content: @Composable () -> Unit,
 ) {
   val shape = RoundedCornerShape(cornerRadius)
+  val effectiveBorder = when {
+    borderBrush != null -> BorderStroke(borderWidth, borderBrush)
+    borderColor == NeonCardBorder -> BorderStroke(
+      borderWidth,
+      neonCrystalBorderBrush(cyanAlpha = 0.78f, purpleAlpha = 0.68f),
+    )
+    else -> BorderStroke(borderWidth, borderColor)
+  }
   val styledModifier = modifier.neonOuterGlow(
     glowColor = outerGlowColor,
     cornerRadius = cornerRadius,
-    spread = 4.dp,
-    layers = 3,
+    spread = 2.5.dp,
+    layers = 2,
+    secondaryGlowColor = secondaryGlowColor,
   )
 
   if (onClick != null) {
@@ -127,7 +183,7 @@ fun NeonGlowCard(
       enabled = enabled,
       shape = shape,
       color = containerColor,
-      border = BorderStroke(borderWidth, borderColor),
+      border = effectiveBorder,
       modifier = styledModifier,
     ) {
       Box(modifier = Modifier.fillMaxWidth()) {
@@ -138,7 +194,7 @@ fun NeonGlowCard(
     Surface(
       shape = shape,
       color = containerColor,
-      border = BorderStroke(borderWidth, borderColor),
+      border = effectiveBorder,
       modifier = styledModifier,
     ) {
       Box(modifier = Modifier.fillMaxWidth()) {
@@ -166,9 +222,9 @@ fun NeonPrimaryCtaButton(
   val shape = RoundedCornerShape(cornerRadius)
   val activeBrush = Brush.horizontalGradient(
     colors = if (enabled && !isLoading) {
-      listOf(ElectricCyanBright, ElectricBlueCta)
+      listOf(ActionBlueStart, ActionBlueEnd)
     } else {
-      listOf(ElectricCyanBright.copy(alpha = 0.4f), ElectricBlueCta.copy(alpha = 0.4f))
+      listOf(ActionBlueStart.copy(alpha = 0.38f), ActionBlueEnd.copy(alpha = 0.38f))
     }
   )
 
@@ -177,10 +233,14 @@ fun NeonPrimaryCtaButton(
     enabled = enabled && !isLoading,
     shape = shape,
     color = Color.Transparent,
-    border = BorderStroke(
-      width = 1.dp,
-      color = if (enabled && !isLoading) ElectricCyanBright.copy(alpha = 0.65f) else ElectricCyanBright.copy(alpha = 0.25f),
-    ),
+    border = if (enabled && !isLoading) {
+      BorderStroke(
+        width = 1.dp,
+        brush = neonCrystalBorderBrush(cyanAlpha = 0.8f, purpleAlpha = 0.55f),
+      )
+    } else {
+      BorderStroke(width = 1.dp, color = ElectricCyanBright.copy(alpha = 0.25f))
+    },
     modifier = modifier
       .heightIn(min = 50.dp)
       .then(
@@ -189,14 +249,15 @@ fun NeonPrimaryCtaButton(
             .neonOuterGlow(
               glowColor = NeonCtaGlow,
               cornerRadius = cornerRadius,
-              spread = 5.dp,
-              layers = 3,
+              spread = 2.5.dp,
+              layers = 2,
+              secondaryGlowColor = NeonPurpleGlow,
             )
             .shadow(
-              elevation = 4.dp,
+              elevation = 2.dp,
               shape = shape,
               ambientColor = NeonCtaGlow,
-              spotColor = NeonCtaGlow,
+              spotColor = NeonPurpleGlow,
             )
         } else {
           Modifier
@@ -255,7 +316,7 @@ fun NeonDangerButton(
       .neonOuterGlow(
         glowColor = DangerGlow,
         cornerRadius = cornerRadius,
-        spread = 3.5.dp,
+        spread = 2.dp,
         layers = 2,
       ),
   ) {
@@ -317,8 +378,9 @@ fun NeonOutlinedTextField(
         Modifier.neonOuterGlow(
           glowColor = NeonInputFocusGlow,
           cornerRadius = cornerRadius,
-          spread = 3.5.dp,
+          spread = 2.dp,
           layers = 2,
+          secondaryGlowColor = NeonPurpleGlow,
         )
       } else {
         Modifier

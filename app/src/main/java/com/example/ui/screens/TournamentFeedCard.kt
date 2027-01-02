@@ -54,21 +54,27 @@ import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
+import com.example.ui.theme.ActionBlueEnd
+import com.example.ui.theme.ActionBlueStart
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarm
 import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.GoldPodium
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VerifiedBlueGlow
 import java.util.Locale
 
 private val KNOWN_MAPS = listOf(
@@ -146,16 +152,22 @@ fun TournamentMatchCard(
   val statusUpper = tournament.status.trim().uppercase(Locale.US).ifBlank { "UPCOMING" }
   val statusLower = statusUpper.lowercase(Locale.US)
   val statusColor = when (statusLower) {
-    "live", "ongoing", "active" -> EmeraldVerified
+    "live", "ongoing", "active" -> VerifiedBlue
     "completed", "finished" -> TextMuted
     "cancelled" -> AmberWarm
-    else -> Color.White
+    else -> TextPrimary
+  }
+  val statusBg = when (statusLower) {
+    "live", "ongoing", "active" -> PureBlack.copy(alpha = 0.84f)
+    "completed", "finished" -> PureBlack.copy(alpha = 0.84f)
+    "cancelled" -> PureBlack.copy(alpha = 0.84f)
+    else -> null // Uses Action Blue gradient pill for UPCOMING
   }
   val statusBorder = when (statusLower) {
-    "live", "ongoing", "active" -> EmeraldVerified.copy(alpha = 0.7f)
+    "live", "ongoing", "active" -> VerifiedBlue.copy(alpha = 0.8f)
     "completed", "finished" -> TextMuted.copy(alpha = 0.5f)
     "cancelled" -> AmberWarm.copy(alpha = 0.6f)
-    else -> ElectricCyanNeon.copy(alpha = 0.55f)
+    else -> ActionBlueEnd.copy(alpha = 0.85f)
   }
 
   val maxSlots = tournament.max_slots.coerceAtLeast(1)
@@ -180,9 +192,9 @@ fun TournamentMatchCard(
   NeonGlowCard(
     onClick = onClick,
     cornerRadius = 18.dp,
-    borderColor = if (userEntry != null) EmeraldVerified.copy(alpha = 0.78f) else NeonCardBorder.copy(alpha = 0.75f),
+    borderColor = if (userEntry != null) VerifiedBlue.copy(alpha = 0.85f) else NeonCardBorder.copy(alpha = 0.75f),
     borderWidth = if (userEntry != null) 1.3.dp else 1.dp,
-    outerGlowColor = if (userEntry != null) EmeraldVerified.copy(alpha = 0.16f) else NeonCardOuterGlow,
+    outerGlowColor = if (userEntry != null) VerifiedBlueGlow else NeonCardOuterGlow,
     modifier = Modifier
       .fillMaxWidth()
       .testTag("tournament_card_${tournament.id}"),
@@ -283,17 +295,31 @@ fun TournamentMatchCard(
 
           Surface(
             shape = RoundedCornerShape(8.dp),
-            color = PureBlack.copy(alpha = 0.82f),
+            color = statusBg ?: Color.Transparent,
             border = BorderStroke(1.dp, statusBorder),
           ) {
-            Text(
-              text = statusUpper,
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-              color = statusColor,
-              maxLines = 1,
-              softWrap = false,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            )
+            Box(
+              modifier = Modifier
+                .then(
+                  if (statusBg == null) {
+                    Modifier.background(Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd)))
+                  } else {
+                    Modifier
+                  }
+                )
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = statusUpper,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.4.sp,
+                ),
+                color = statusColor,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
         }
 
@@ -353,8 +379,8 @@ fun TournamentMatchCard(
         // Prize Pool inset container
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = Color(0xFF061321),
-          border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.38f)),
+          color = NeonInputFill,
+          border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.42f)),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -375,7 +401,7 @@ fun TournamentMatchCard(
                 Icon(
                   imageVector = Icons.Filled.EmojiEvents,
                   contentDescription = "Prize Pool Trophy",
-                  tint = AmberAccent,
+                  tint = GoldPodium,
                   modifier = Modifier.size(24.dp),
                 )
                 Column {
@@ -391,23 +417,23 @@ fun TournamentMatchCard(
                   Text(
                     text = formatCurrency(tournament.prize_pool),
                     style = MaterialTheme.typography.titleLarge.copy(
-                      fontWeight = FontWeight.ExtraBold,
+                      fontWeight = FontWeight.Bold,
                     ),
-                    color = Color.White,
+                    color = GoldPodium,
                   )
                 }
               }
 
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = DeepNeonBlueFill.copy(alpha = 0.9f),
-                border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+                color = DeepNeonBlueFill,
+                border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.45f)),
               ) {
                 Text(
                   text = prizePillText,
                   style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 0.4.sp,
                   ),
                   color = ElectricCyanBright,
@@ -418,11 +444,11 @@ fun TournamentMatchCard(
               }
             }
 
-            // #1 WINNER sub-row
+            // #1 WINNER sub-row (Gold/Amber highlight)
             Surface(
               shape = RoundedCornerShape(8.dp),
-              color = NeonInputFill,
-              border = BorderStroke(1.dp, NeonCardBorder.copy(alpha = 0.3f)),
+              color = AmberContainer,
+              border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.45f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Row(
@@ -435,15 +461,15 @@ fun TournamentMatchCard(
                 Text(
                   text = firstPrizeLabel,
                   style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 0.4.sp,
                   ),
-                  color = AmberWarm,
+                  color = GoldPodium,
                 )
                 Text(
                   text = formatCurrency(tournament.prize_pool),
-                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                  color = Color.White,
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = GoldPodium,
                 )
               }
             }
@@ -475,7 +501,7 @@ fun TournamentMatchCard(
             .fillMaxWidth()
             .height(6.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF0A1726))
+            .background(NeonInputFill)
             .testTag("tournament_slot_progress_${tournament.resolvedId().ifBlank { tournament.id }}"),
         ) {
           if (slotFraction > 0f) {
@@ -494,31 +520,32 @@ fun TournamentMatchCard(
                   if (isFull) {
                     Brush.horizontalGradient(listOf(AmberWarm, AmberAccent))
                   } else {
-                    Brush.horizontalGradient(listOf(ElectricCyanNeon, ElectricCyanBright))
+                    Brush.horizontalGradient(listOf(ActionBlueStart, ElectricCyanBright))
                   }
                 ),
             )
           }
         }
 
-        // Full-width glowing cyan/blue CTA button (disabled when SLOT FULL)
+        // Full-width Action Blue CTA button (disabled when SLOT FULL)
         val isSlotFullDisabled = isFull && userEntry == null && !isCompleted
         val ctaGradient = if (isSlotFullDisabled) {
           Brush.horizontalGradient(listOf(Color(0xFF1F2937), Color(0xFF111827)))
         } else {
-          Brush.horizontalGradient(listOf(Color(0xFF67E8F9), ElectricCyanNeon, Color(0xFF0EA5E9)))
+          Brush.horizontalGradient(listOf(ActionBlueStart, ActionBlueEnd))
         }
-        val ctaTextColor = if (isSlotFullDisabled) TextMuted else PureBlack
+        val ctaTextColor = if (isSlotFullDisabled) TextMuted else TextPrimary
 
         Box(
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .neonOuterGlow(
-              glowColor = if (isSlotFullDisabled) Color.Transparent else ElectricCyanNeon.copy(alpha = 0.36f),
+              glowColor = if (isSlotFullDisabled) Color.Transparent else ActionBlueStart.copy(alpha = 0.30f),
               cornerRadius = 12.dp,
-              spread = 4.dp,
+              spread = 2.5.dp,
               layers = 2,
+              secondaryGlowColor = if (isSlotFullDisabled) null else NeonPurpleGlow,
             )
             .clip(RoundedCornerShape(12.dp))
             .background(ctaGradient)
@@ -530,7 +557,7 @@ fun TournamentMatchCard(
           Text(
             text = ctaLabel,
             style = MaterialTheme.typography.labelLarge.copy(
-              fontWeight = FontWeight.ExtraBold,
+              fontWeight = FontWeight.Bold,
               letterSpacing = 0.6.sp,
             ),
             color = ctaTextColor,

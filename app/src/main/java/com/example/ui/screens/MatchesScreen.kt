@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.Tournament
 import com.example.data.model.TournamentEntry
@@ -80,6 +81,7 @@ import com.example.ui.components.SpinningRefreshIconButton
 import com.example.ui.components.effectiveStartRaw
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.formatIsoTimestamp
+import com.example.ui.components.neonCrystalBorderBrush
 import com.example.ui.components.neonOuterGlow
 import com.example.ui.components.normalizeModeLabel
 import com.example.ui.theme.AmberAccent
@@ -89,16 +91,18 @@ import com.example.ui.theme.DeepNeonBlueFill
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanBright
 import com.example.ui.theme.ElectricCyanNeon
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.ElectricSkyCyan
 import com.example.ui.theme.NeonCard
 import com.example.ui.theme.NeonCardBorder
 import com.example.ui.theme.NeonCardOuterGlow
 import com.example.ui.theme.NeonInputFill
+import com.example.ui.theme.NeonPurpleGlow
 import com.example.ui.theme.NeonSurface
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.viewmodel.MatchesUiState
 import com.example.ui.viewmodel.TeamSizeFilter
 
@@ -182,7 +186,7 @@ fun MatchesScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color(0xFF04070C)),
+      .background(PureBlack),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     CompactModeTopBar(
@@ -355,30 +359,37 @@ private fun AllTournamentGridView(
           ) {
             Surface(
               shape = RoundedCornerShape(12.dp),
-              color = DeepNeonBlueFill,
-              border = BorderStroke(1.dp, ElectricCyanNeon.copy(alpha = 0.65f)),
+              color = NeonCard,
+              border = BorderStroke(
+                1.1.dp,
+                neonCrystalBorderBrush(cyanAlpha = 0.86f, purpleAlpha = 0.72f),
+              ),
               modifier = Modifier
                 .size(40.dp)
                 .neonOuterGlow(
                   glowColor = NeonCardOuterGlow,
                   cornerRadius = 12.dp,
-                  spread = 3.dp,
+                  spread = 2.5.dp,
                   layers = 2,
+                  secondaryGlowColor = NeonPurpleGlow,
                 ),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
                   imageVector = Icons.Filled.EmojiEvents,
                   contentDescription = "All Tournament",
-                  tint = ElectricCyanNeon,
+                  tint = ElectricSkyCyan,
                   modifier = Modifier.size(21.dp),
                 )
               }
             }
             Text(
               text = "ALL TOURNAMENT",
-              style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-              color = Color.White,
+              style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+              ),
+              color = TextPrimary,
             )
           }
 
@@ -472,7 +483,7 @@ private fun ModeDetailHeaderBanner(
   isRefreshing: Boolean = false,
 ) {
   val previewPainter = modeSpec?.let { painterResource(it.bannerResId) }
-  val accentColor = modeSpec?.accentColor ?: EmeraldVerified
+  val accentColor = modeSpec?.accentColor ?: VerifiedBlue
 
   NeonGlowCard(
     cornerRadius = 18.dp,
@@ -767,7 +778,7 @@ private fun CompactModeTopBar(
   Row(
     modifier = modifier
       .fillMaxWidth()
-      .background(Color(0xFF04070C))
+      .background(PureBlack)
       .padding(horizontal = 6.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
